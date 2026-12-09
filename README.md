@@ -8,7 +8,7 @@ works.
 ![FastAPI](https://img.shields.io/badge/FastAPI-backend-009688)
 ![React](https://img.shields.io/badge/React-19-61dafb)
 ![TypeScript](https://img.shields.io/badge/TypeScript-6-3178c6)
-![Tests](https://img.shields.io/badge/tests-315%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-316%20passing-brightgreen)
 
 ![Dashboard](docs/screenshots/dashboard.png)
 
@@ -82,7 +82,7 @@ None of them beat it.
 cd backend && pip3 install -r requirements-dev.txt && python3 -m pytest tests/ -q
 ```
 
-The suite has 315 tests and needs no network.
+The suite has 316 tests and needs no network.
 
 ## More
 

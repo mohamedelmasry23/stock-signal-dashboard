@@ -30,6 +30,7 @@ per-ounce commodity like GC=F values correctly as ounces x price.
 
 from typing import Optional
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .models import AccountSettings, Holding, Signal
@@ -43,13 +44,20 @@ SETTINGS_ID = 1
 
 def get_settings(db: Session) -> AccountSettings:
     """Fetches the single settings row, creating it with defaults on first
-    use so callers never have to handle a missing row."""
+    use so callers never have to handle a missing row.
+
+    On a new database the dashboard's first requests arrive together, and
+    each can find no row and try to create one. The loser of that race gets
+    a duplicate-key error; it rolls back and reads the row the winner
+    wrote, instead of failing the request."""
     row = db.get(AccountSettings, SETTINGS_ID)
     if row is None:
-        row = AccountSettings(id=SETTINGS_ID, cash_balance=0.0, risk_fraction=0.01)
-        db.add(row)
-        db.commit()
-        db.refresh(row)
+        db.add(AccountSettings(id=SETTINGS_ID, cash_balance=0.0, risk_fraction=0.01))
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+        row = db.get(AccountSettings, SETTINGS_ID)
     return row
 
 

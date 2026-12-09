@@ -122,3 +122,32 @@ def test_get_settings_creates_the_row_once(db):
     second = get_settings(db)
     assert second.id == first.id
     assert second.cash_balance == 123.0
+
+
+def test_two_first_requests_racing_to_create_the_account_both_succeed(db):
+    """On a new database the dashboard's first requests arrive together and
+    each tries to create the default account row. The loser of that race
+    used to fail with a duplicate-key error (a 500 on the first page load);
+    it must read the winner's row instead."""
+    from app.account import get_settings
+    from app.database import SessionLocal
+
+    other = SessionLocal()
+    try:
+        real_get = other.get
+        calls = []
+
+        def get_that_looked_before_the_winner_committed(*args, **kwargs):
+            calls.append(1)
+            return None if len(calls) == 1 else real_get(*args, **kwargs)
+
+        other.get = get_that_looked_before_the_winner_committed
+
+        get_settings(db)  # the winner creates the row
+        row = get_settings(other)  # the loser saw no row, then hits the duplicate
+
+        assert row is not None
+        assert row.risk_fraction == 0.01
+        assert len(calls) == 2
+    finally:
+        other.close()
