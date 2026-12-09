@@ -1,7 +1,24 @@
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import sessionmaker, declarative_base
 
-from .config import DATABASE_URL
+from .config import DATABASE_URL, DATABASE_URL_OVERRIDDEN, DEMO_MODE
+
+# A fresh clone has no data/real.db. Starting it from the shipped snapshot
+# here, before anything can create an empty one, is what makes a first run
+# show the real dashboard instead of blank panels. Without it, starting the
+# API created an empty real.db, which then stayed empty: the snapshot copy
+# refuses to overwrite an existing database.
+#
+# Only for the default real database. Demo mode seeds its own, and an
+# explicit DATABASE_URL (a deploy, the test suite) is used exactly as given.
+if not DEMO_MODE and not DATABASE_URL_OVERRIDDEN:
+    from .bootstrap import seed_if_missing
+
+    if seed_if_missing():
+        print(
+            "[db] No data/real.db yet, so it was started from the shipped snapshot "
+            "(data/snapshot/dashboard.db). Run `python3 -m app.pipeline` to refresh it."
+        )
 
 # check_same_thread is a SQLite-only argument (needed because FastAPI
 # serves requests from a threadpool). Guarded so a non-SQLite

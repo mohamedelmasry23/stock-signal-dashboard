@@ -12,29 +12,31 @@ cd backend
 # 1. install dependencies (a virtualenv is recommended)
 pip3 install -r requirements.txt
 
-# 2a. RECOMMENDED: start from the shipped snapshot of the real dashboard —
-#     real signals and every saved backtest, no holdings or account data.
-#     Never overwrites an existing data/real.db. See app/public_snapshot.py.
-python3 -m app.bootstrap
+# 2. start the API. With no data/real.db yet, it is created from the
+#    shipped snapshot of the real dashboard (data/snapshot/dashboard.db):
+#    real signals and every saved backtest, no holdings or account data.
+#    See app/bootstrap.py and app/public_snapshot.py.
 uvicorn app.main:app --reload --port 8000
 
-# 2b. OR seed fake data: no network/API keys needed
+# 3. optional: refresh signals to today (needs internet — pulls the S&P 500
+#    list from Wikipedia and prices from Yahoo Finance)
+python3 -m app.pipeline
+
+# OR, instead of 2-3, fictitious demo data with no network at all:
 DEMO_MODE=true python3 -m app.seed_demo
 DEMO_MODE=true uvicorn app.main:app --reload --port 8000
-
-# 2c. OR build real data from nothing: run the pipeline (needs internet —
-#     pulls the S&P 500 list from Wikipedia and prices from Yahoo Finance).
-#     After 2a, this is also how signals get refreshed to today.
-python3 -m app.pipeline
-uvicorn app.main:app --reload --port 8000
 ```
+
+If a `real.db` was created empty before the snapshot could be copied in,
+`python3 -m app.bootstrap` replaces it. It refuses if that database holds
+any holdings or account settings.
 
 Then open `http://localhost:8000/docs` — FastAPI's auto-generated Swagger
 UI, where you can call every endpoint (including adding/removing holdings)
 straight from the browser without writing any curl commands. `/api/holdings`
 and `/api/entry-candidates` are the two to check first.
 
-Note: the pipeline (3b) takes a few minutes on first run — it's fetching
+Note: the pipeline (step 3) takes a few minutes on first run — it's fetching
 ~500 tickers' worth of 2-year daily history from Yahoo in batches, with a
 short pause between batches to stay polite to their rate limits.
 

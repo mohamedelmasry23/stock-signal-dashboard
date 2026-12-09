@@ -4,9 +4,9 @@ watchlist row, and nothing about whoever's account it came from.
 
     python3 -m app.public_snapshot            # data/real.db -> data/snapshot/dashboard.db
 
-The snapshot is what `python3 -m app.bootstrap` hands to someone who has
-just cloned the repo, so they see the dashboard as it really runs (real
-signals, both real backtests) instead of the fictitious demo data.
+A fresh clone starts from this snapshot (see app/bootstrap.py), so it shows
+the dashboard as it really runs (real signals, real backtests) instead of
+the fictitious demo data.
 
 What counts as personal, and what's done about it:
 

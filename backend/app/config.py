@@ -41,6 +41,9 @@ DB_FILENAME = "demo.db" if DEMO_MODE else "real.db"
 # without code changes, and so the test suite can use a throwaway file
 # instead of the real database.
 DATABASE_URL = os.getenv("DATABASE_URL", "").strip() or f"sqlite:///{DATA_DIR / DB_FILENAME}"
+# Whether DATABASE_URL was set explicitly. Only the default real database
+# is ever started from the shipped snapshot (see app/database.py).
+DATABASE_URL_OVERRIDDEN = bool(os.getenv("DATABASE_URL", "").strip())
 
 # A backtest's universe label names a point-in-time membership snapshot
 # when it carries the snapshot year — `sp500_2016,etfs`, produced by

@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from app.bootstrap import bootstrap
+from app.bootstrap import bootstrap, seed_if_missing
 from app.public_snapshot import SnapshotRefused, build_snapshot
 
 
@@ -73,18 +73,74 @@ def test_an_unclassified_table_refuses_and_keeps_the_old_snapshot(tmp_path):
     assert not (tmp_path / "dashboard.db.tmp").exists()
 
 
-def test_bootstrap_copies_once_and_never_overwrites(tmp_path):
+def _empty_app_db(path, **settings):
+    """What starting the API on a missing database used to leave behind:
+    every table, no signals, and one default account row."""
+    from app import models
+    from app.database import Base
+
+    engine = create_engine(f"sqlite:///{path}")
+    Base.metadata.create_all(engine)
+    s = sessionmaker(bind=engine)()
+    s.add(models.AccountSettings(id=1, **{"cash_balance": 0.0, "risk_fraction": 0.01, **settings}))
+    s.commit()
+    s.close()
+    engine.dispose()
+    return path
+
+
+def test_a_missing_database_is_started_from_the_snapshot(tmp_path):
     snap = tmp_path / "dashboard.db"
-    build_snapshot(_source_db(tmp_path / "real_src.db"), snap)
+    build_snapshot(_source_db(tmp_path / "src.db"), snap)
     target = tmp_path / "data" / "real.db"
 
-    bootstrap(snap, target)
+    assert seed_if_missing(snap, target) is True
     assert target.read_bytes() == snap.read_bytes()
 
-    target.write_bytes(b"someone's real holdings")
+    target.write_bytes(b"anything at all")
+    assert seed_if_missing(snap, target) is False
+    assert target.read_bytes() == b"anything at all"
+
+
+def test_bootstrap_replaces_a_database_that_holds_nothing_personal(tmp_path):
+    """The trap this fixes: start the API first and it made an empty
+    real.db, after which the snapshot could never be copied in."""
+    snap = tmp_path / "dashboard.db"
+    build_snapshot(_source_db(tmp_path / "src.db"), snap)
+    target = _empty_app_db(tmp_path / "real.db")
+
+    bootstrap(snap, target)
+
+    assert target.read_bytes() == snap.read_bytes()
+
+
+@pytest.mark.parametrize("setup", ["holding", "cash", "override", "risk", "garbage"])
+def test_bootstrap_never_replaces_anything_personal(tmp_path, setup):
+    from app import models
+
+    snap = tmp_path / "dashboard.db"
+    build_snapshot(_source_db(tmp_path / "src.db"), snap)
+    target = tmp_path / "real.db"
+    if setup == "garbage":
+        target.write_bytes(b"not a database, so it can't be checked")
+    else:
+        _empty_app_db(target, **{
+            "cash": {"cash_balance": 5000.0},
+            "override": {"equity_override": 20000.0},
+            "risk": {"risk_fraction": 0.02},
+        }.get(setup, {}))
+        if setup == "holding":
+            engine = create_engine(f"sqlite:///{target}")
+            s = sessionmaker(bind=engine)()
+            s.add(models.Holding(ticker="AAPL", shares=1.0))
+            s.commit()
+            s.close()
+            engine.dispose()
+    before = target.read_bytes()
+
     with pytest.raises(FileExistsError):
         bootstrap(snap, target)
-    assert target.read_bytes() == b"someone's real holdings"
+    assert target.read_bytes() == before
 
 
 def test_the_api_on_a_snapshot_shows_no_holdings_and_the_placeholder_account(tmp_path):
