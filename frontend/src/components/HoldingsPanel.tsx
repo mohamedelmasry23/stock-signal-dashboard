@@ -283,6 +283,7 @@ export function HoldingsPanel({
   busyTicker,
   rowErrors,
   addError,
+  universe,
   onAdd,
   onSell,
   onDelete,
@@ -299,6 +300,8 @@ export function HoldingsPanel({
   busyTicker: string | null
   rowErrors: Record<string, string>
   addError: string | null
+  /** Scanned tickers, for suggestions and the typo check. */
+  universe: string[]
   onAdd: (ticker: string, shares: number | null) => Promise<void>
   onSell: (ticker: string, price: number | null, toCash: boolean) => void
   onDelete: (ticker: string) => void
@@ -419,7 +422,7 @@ export function HoldingsPanel({
         </div>
       )}
 
-      <AddHoldingForm onAdd={onAdd} error={addError} />
+      <AddHoldingForm onAdd={onAdd} error={addError} universe={universe} />
     </Card>
   )
 }

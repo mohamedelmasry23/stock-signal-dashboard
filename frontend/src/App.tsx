@@ -133,6 +133,25 @@ export default function App() {
   // When live quotes last arrived, so the header can say how current the
   // prices are — signals and prices age on different clocks.
   const [pricesAt, setPricesAt] = useState<number | null>(null)
+  const [universe, setUniverse] = useState<string[]>([])
+  // Single-key shortcuts can be switched off (WCAG 2.1.4): speech-input
+  // users trigger them by accident. Remembered per browser.
+  const [shortcutsOn, setShortcutsOn] = useState(() => {
+    try {
+      return localStorage.getItem('stock-dashboard-shortcuts') !== 'off'
+    } catch {
+      return true
+    }
+  })
+  const toggleShortcuts = () =>
+    setShortcutsOn((on) => {
+      try {
+        localStorage.setItem('stock-dashboard-shortcuts', on ? 'off' : 'on')
+      } catch {
+        /* private mode: the choice lasts this visit */
+      }
+      return !on
+    })
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({})
   const [busyTicker, setBusyTicker] = useState<string | null>(null)
 
@@ -223,6 +242,9 @@ export default function App() {
 
   useEffect(() => {
     void load()
+    // For the add-holding field's suggestions and its typo check. Failing
+    // quietly is fine: the field still works, it just can't suggest.
+    api.universe().then(setUniverse, () => {})
   }, [load])
 
   // The backtest is research, not tonight's orders: fetched the first time
@@ -261,7 +283,66 @@ export default function App() {
     void loadDetail()
   }, [loadDetail])
 
-  const openTicker = useCallback((ticker: string) => navigate({ view: 'ticker', ticker }), [navigate])
+  // Which link opened the chart, so focus can go back to it — the same
+  // ticker can appear more than once on the page, hence the index.
+  const opener = useRef<{ ticker: string; index: number } | null>(null)
+  const openTicker = useCallback(
+    (ticker: string) => {
+      const links = [...document.querySelectorAll<HTMLElement>(`[data-ticker="${CSS.escape(ticker)}"]`)]
+      opener.current = { ticker, index: Math.max(0, links.indexOf(document.activeElement as HTMLElement)) }
+      navigate({ view: 'ticker', ticker })
+    },
+    [navigate],
+  )
+
+  // On every page change: name the tab, and move focus somewhere that
+  // belongs to the new page instead of leaving it on a control that just
+  // unmounted (WCAG 2.4.3). Returning to the dashboard puts it back on the
+  // ticker that opened the chart.
+  const firstRoute = useRef(true)
+  useEffect(() => {
+    document.title =
+      route.view === 'ticker' && route.ticker
+        ? `${route.ticker} · Donchian`
+        : route.view === 'research'
+          ? 'Research · Donchian'
+          : 'Today · Donchian'
+    if (firstRoute.current) {
+      firstRoute.current = false
+      return
+    }
+    const frame = requestAnimationFrame(() => {
+      if (route.view === 'dashboard' && opener.current) {
+        const { ticker, index } = opener.current
+        const links = document.querySelectorAll<HTMLElement>(`[data-ticker="${CSS.escape(ticker)}"]`)
+        const target = links[index] ?? links[0]
+        if (target) {
+          target.focus({ preventScroll: true })
+          return
+        }
+      }
+      const h1 = document.querySelector<HTMLElement>('main h1')
+      if (h1) {
+        h1.tabIndex = -1
+        h1.focus({ preventScroll: true })
+      }
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [route.view, route.ticker])
+
+  // The ticker page swaps its loading placeholder for the real page, which
+  // takes the focused heading with it. Put focus on the new heading — but
+  // only if it fell to <body>, never away from something the user chose.
+  useEffect(() => {
+    if (route.view !== 'ticker' || detailLoading) return
+    const active = document.activeElement
+    if (active && active !== document.body) return
+    const h1 = document.querySelector<HTMLElement>('main h1')
+    if (h1) {
+      h1.tabIndex = -1
+      h1.focus({ preventScroll: true })
+    }
+  }, [route.view, detailLoading])
   const goTo = useCallback((view: 'dashboard' | 'research') => navigate({ view, ticker: null }), [navigate])
 
   const refresh = useCallback(() => {
@@ -447,7 +528,7 @@ export default function App() {
   // Keyboard: r refresh · / add a holding · j/k step through buys · Esc back.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return
+      if (!shortcutsOn || e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return
       const target = e.target as HTMLElement | null
       if (target?.closest('input, textarea, select, [contenteditable="true"]')) return
 
@@ -470,7 +551,7 @@ export default function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [refresh, route.view, goTo])
+  }, [refresh, route.view, goTo, shortcutsOn])
 
   const visibleHoldings = queued ? holdings.filter((h) => h.ticker !== queued.ticker) : holdings
   const shownAccount = withQueued(account, holdings, queued)
@@ -581,6 +662,7 @@ export default function App() {
                 busyTicker={busyTicker}
                 rowErrors={rowErrors}
                 addError={addError}
+                universe={universe}
                 onAdd={addFromForm}
                 onSell={sellHolding}
                 onDelete={deleteHolding}
@@ -603,11 +685,39 @@ export default function App() {
 
         <footer className="mt-10 flex flex-wrap items-center justify-between gap-x-6 gap-y-2 text-xs text-muted-foreground">
           <p>Not investment advice.</p>
-          <p className="hidden pointer-fine:flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span><Kbd>r</Kbd> reload</span>
-            <span><Kbd>/</Kbd> add a holding</span>
-            <span><Kbd>j</Kbd> <Kbd>k</Kbd> step through buys</span>
-            <span><Kbd>Esc</Kbd> back</span>
+          <p className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            {shortcutsOn ? (
+              <>
+                {/* Only the keys that do something on this page. */}
+                <span className="hidden pointer-fine:inline">
+                  <Kbd>r</Kbd> reload
+                </span>
+                {route.view === 'dashboard' ? (
+                  <>
+                    <span className="hidden pointer-fine:inline">
+                      <Kbd>/</Kbd> add a holding
+                    </span>
+                    <span className="hidden pointer-fine:inline">
+                      <Kbd>j</Kbd> <Kbd>k</Kbd> step through buys
+                    </span>
+                  </>
+                ) : (
+                  <span className="hidden pointer-fine:inline">
+                    <Kbd>Esc</Kbd> back to Today
+                  </span>
+                )}
+              </>
+            ) : (
+              <span>Keyboard shortcuts are off.</span>
+            )}
+            <button
+              type="button"
+              onClick={toggleShortcuts}
+              aria-pressed={!shortcutsOn}
+              className="rounded-sm underline underline-offset-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11"
+            >
+              {shortcutsOn ? 'Turn off shortcuts' : 'Turn on'}
+            </button>
           </p>
         </footer>
       </div>

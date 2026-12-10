@@ -404,3 +404,13 @@ def test_selling_needs_write_access(client, monkeypatch):
     monkeypatch.setattr("app.security.API_KEY", "s3cret")
     client.post("/api/holdings", json={"ticker": "GLD", "shares": 1}, headers={"X-API-Key": "s3cret"})
     assert client.post("/api/holdings/GLD/sell", json={"price": 1}).status_code == 401
+
+
+def test_universe_lists_scanned_tickers_sorted(client, db):
+    from app.models import Universe
+
+    for t in ("MSFT", "AAPL", "GC=F"):
+        db.add(Universe(ticker=t, asset_class="equity", active=True))
+    db.commit()
+
+    assert client.get("/api/universe").json() == ["AAPL", "GC=F", "MSFT"]

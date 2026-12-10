@@ -88,7 +88,9 @@ function SellLines({
   }
 
   return (
-    <div role="alert" className="bg-destructive/[0.06] border-b border-destructive/25">
+    // A status, not an alert: an alert is re-announced on every reload,
+    // which trains a screen-reader user to tune it out.
+    <div role="status" className="bg-destructive/[0.06] border-b border-destructive/25">
       <p className="px-5 pt-4 text-[13px] font-medium text-destructive">
         Sell {exits.length} position{exits.length === 1 ? '' : 's'} at the open
       </p>

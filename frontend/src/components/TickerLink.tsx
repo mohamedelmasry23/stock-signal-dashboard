@@ -1,20 +1,23 @@
+import { routeHash } from '../hooks/useHashRoute'
 import { cn } from './ui'
 
 /**
  * A ticker symbol that opens its detail chart.
  *
- * Renders a plain span when no handler is given, so a caller can't
- * accidentally ship a button that does nothing.
+ * A real link (`#/ticker/GLD`), so Cmd-click, middle-click and "open in new
+ * tab" work and the destination shows on hover — comparing two charts side
+ * by side needs that. A plain click is intercepted and goes through the
+ * app's router instead, which keeps back and Esc returning to the same place.
  *
- * Typography is passed in rather than owned here: the panels render tickers
- * at `text-sm`, the exit banner at the surrounding prose size. This
- * component owns only the interaction and the focus treatment, which is
- * the part that should be identical everywhere.
+ * Renders a plain span when no handler is given. `data-ticker` is how the
+ * dashboard puts focus back on the link that opened a chart.
  *
- * Note what is deliberately *not* clickable: the row. Holdings rows already
- * contain an editable shares input and a delete button, so a clickable row
- * would nest interactive controls and turn "click into the field to correct
- * a share count" into a navigation.
+ * Typography is passed in rather than owned here; this component owns only
+ * the interaction and the focus treatment.
+ *
+ * Note what is deliberately *not* clickable: the row. Holdings rows contain
+ * an amount editor and buttons, so a clickable row would nest interactive
+ * controls.
  */
 export function TickerLink({
   ticker,
@@ -31,11 +34,17 @@ export function TickerLink({
   if (!onSelect) return <span className={className}>{ticker}</span>
 
   return (
-    <button
+    <a
       {...rest}
-      type="button"
-      onClick={() => onSelect(ticker)}
-      aria-label={`Open ${ticker} detail chart`}
+      href={routeHash({ view: 'ticker', ticker })}
+      data-ticker={ticker}
+      onClick={(e) => {
+        // New-tab and new-window clicks are the browser's.
+        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return
+        e.preventDefault()
+        onSelect(ticker)
+      }}
+      aria-label={`${ticker}: open chart`}
       className={cn(
         'rounded-sm cursor-pointer hover:underline underline-offset-2 decoration-muted-foreground',
         'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
@@ -44,6 +53,6 @@ export function TickerLink({
       )}
     >
       {ticker}
-    </button>
+    </a>
   )
 }

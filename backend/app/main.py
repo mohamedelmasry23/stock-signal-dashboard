@@ -297,6 +297,14 @@ def sell_holding(ticker: str, payload: schemas.HoldingSell, db: Session = Depend
     return schemas.SaleOut(ticker=ticker, proceeds=proceeds, cash_balance=settings.cash_balance)
 
 
+@app.get("/api/universe", response_model=List[str])
+def universe(db: Session = Depends(get_db)):
+    """Every ticker the pipeline scans, sorted, so the add-holding field can
+    suggest real symbols and catch a typo before it becomes a holding that
+    never gets a signal. ~550 short strings; no reason to page it."""
+    return sorted(t for (t,) in db.query(models.Universe.ticker).all())
+
+
 @app.get("/api/entry-candidates", response_model=List[schemas.EntryCandidateOut])
 def entry_candidates(limit: int = 10, db: Session = Depends(get_db)):
     """Strongest fresh entry signals across the scan universe, excluding

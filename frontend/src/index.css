@@ -188,6 +188,12 @@
     outline-color: var(--ring);
   }
 
+  /* Headings take focus on page change only so screen readers start there;
+     they aren't controls, so no ring. */
+  h1[tabindex='-1']:focus {
+    outline: none;
+  }
+
   /* No single word stranded on a paragraph's last line. */
   p,
   li {

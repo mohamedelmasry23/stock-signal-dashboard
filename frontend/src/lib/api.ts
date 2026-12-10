@@ -305,6 +305,8 @@ export const api = {
   entryCandidates: (limit = 10) => request<EntryCandidate[]>(`/entry-candidates?limit=${limit}`),
   account: (live = false) => request<Account>(`/account?live=${live}`),
   backtest: () => request<Backtest>('/backtest'),
+  /** Every ticker the pipeline scans, sorted. */
+  universe: () => request<string[]>('/universe'),
 
   // Reads a table filled by a scheduled scan (`python3 -m app.watch`);
   // a ~40s fetch across 547 tickers can't sit on a page load.

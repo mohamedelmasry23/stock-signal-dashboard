@@ -113,6 +113,8 @@ export function TickerDetail({
     return (
       <>
         {back}
+        {/* So focus has somewhere to land while the chart loads. */}
+        <h1 className="sr-only">{ticker}, loading</h1>
         <Skeleton className="h-8 w-40 mb-2" />
         <Skeleton className="h-6 w-28 mb-6" />
         <Card>

@@ -63,7 +63,10 @@ behind a toggle.
 
 Each panel loads and fails on its own. Explanations live behind (i) buttons
 that work by tap and keyboard. Keys: `r` reload, `/` add a holding, `j`/`k`
-step through buys, `Esc` back.
+step through buys, `Esc` back (to the same place on the page); the footer can
+turn them off. Tickers are real links, so Cmd-click opens a chart in a new tab.
+The add-holding field suggests symbols from the scan list and asks before
+adding one that isn't on it.
 
 ## Theming
 
