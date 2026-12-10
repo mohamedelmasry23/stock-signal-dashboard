@@ -44,11 +44,16 @@ Three hash routes: `#/` (Today), `#/research`, `#/ticker/<SYMBOL>`.
   inputs; bad values say why, saves show a tick.
 - **Orders for the next open** — sells (amount, value, the close vs. the exit
   level), or an explicit "No sells" line; then buys as a sortable table with
-  size, unit and cost, checked against cash. Add pre-fills the suggested
-  amount.
+  size, unit and cost, checked against cash.
+- **Recording trades moves cash.** "Record buy" pre-fills the suggested amount
+  and the last close, and pays from cash when cash covers it (one request,
+  `paid_from_cash`). "Record sale" credits amount × fill price to cash
+  (`POST /api/holdings/{ticker}/sell`). The trash icon is only for deleting a
+  holding recorded by mistake. Sales and deletes wait 10 seconds with Undo
+  (paused while hovered) before they're sent; re-adding the ticker in that
+  window cancels them.
 - **Holdings** — amount (shares or oz), value, today's move, distance above
   the exit. Live is per row (green dot), because GC=F trades overnight.
-  Removing has an 8-second undo before anything is sent.
 - **Intraday** — the live scan during market hours; after the close it
   collapses to one line.
 

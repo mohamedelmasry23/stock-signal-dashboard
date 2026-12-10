@@ -45,10 +45,30 @@ TICKER_PATTERN = r"^[A-Za-z0-9.=^-]{1,12}$"
 class HoldingCreate(BaseModel):
     ticker: str = Field(pattern=TICKER_PATTERN)
     shares: Optional[float] = Field(default=None, ge=0)
+    # What the purchase cost, to be taken out of cash in the same write.
+    # Omitted means "record the holding, leave cash alone" — the old
+    # behaviour, kept for tracking something bought before this dashboard.
+    paid_from_cash: Optional[float] = Field(default=None, ge=0)
 
 
 class HoldingUpdate(BaseModel):
+    # PATCH semantics: omitted leaves the amount alone, an explicit null
+    # clears it. The endpoint reads `model_fields_set` to tell them apart.
     shares: Optional[float] = Field(default=None, ge=0)
+
+
+class HoldingSell(BaseModel):
+    """Recording a sale: the holding goes, and the proceeds can go to cash."""
+
+    # Fill price per share (or ounce). Required when crediting cash.
+    price: Optional[float] = Field(default=None, gt=0)
+    to_cash: bool = True
+
+
+class SaleOut(BaseModel):
+    ticker: str
+    proceeds: Optional[float] = None
+    cash_balance: float
 
 
 class SignalOut(BaseModel):

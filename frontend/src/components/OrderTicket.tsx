@@ -1,9 +1,9 @@
 import { ArrowDown, ArrowUp, CheckCircle2, TrendingUp } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { Fragment, useMemo, useState } from 'react'
 import type { Account, EntryCandidate, Holding } from '../lib/api'
 import { formatAmount, formatMoney, formatPrice } from '../lib/format'
 import { nextSession, shortDay, weekdayDay } from '../lib/market'
-import { AddAmount } from './AddAmount'
+import { RecordBuyForm, RecordSaleForm } from './TradeForms'
 import { TickerLink } from './TickerLink'
 import { Badge, Button, Card, CardHeader, EmptyState, InfoTip, PanelError, Skeleton, cn } from './ui'
 
@@ -31,11 +31,16 @@ function headroomPct(h: Holding): number | null {
 
 function SellLines({
   holdings,
+  busyTicker,
+  onSell,
   onSelectTicker,
 }: {
   holdings: Holding[]
+  busyTicker: string | null
+  onSell: (ticker: string, price: number | null, toCash: boolean) => void
   onSelectTicker: (ticker: string) => void
 }) {
+  const [selling, setSelling] = useState<string | null>(null)
   const exits = holdings.filter((h) => h.signal?.exit_signal)
 
   if (holdings.length === 0) {
@@ -89,7 +94,7 @@ function SellLines({
         {exits.map((h) => {
           const s = h.signal!
           return (
-            <li key={h.ticker} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-[13px] tnum">
+            <li key={h.ticker} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] tnum">
               <Badge tone="destructive">Sell</Badge>
               <TickerLink
                 ticker={h.ticker}
@@ -106,6 +111,30 @@ function SellLines({
                 closed {formatPrice(s.close)}, below its exit level {formatPrice(s.donchian_low)}
                 {s.as_of_date ? ` on ${shortDay(s.as_of_date)}` : ''}
               </span>
+              {selling !== h.ticker && (
+                <Button
+                  variant="secondary"
+                  onClick={() => setSelling(h.ticker)}
+                  disabled={busyTicker === h.ticker}
+                  className="sm:ml-auto"
+                >
+                  Record sale
+                </Button>
+              )}
+              {selling === h.ticker && (
+                <RecordSaleForm
+                  ticker={h.ticker}
+                  amount={h.shares}
+                  price={h.quote?.price ?? s.close}
+                  busy={busyTicker === h.ticker}
+                  onCancel={() => setSelling(null)}
+                  onConfirm={(price, toCash) => {
+                    setSelling(null)
+                    onSell(h.ticker, price, toCash)
+                  }}
+                  className="basis-full mt-1 rounded-md bg-card/70 px-3 py-3"
+                />
+              )}
             </li>
           )
         })}
@@ -182,7 +211,7 @@ function BuyTable({
   held: Set<string>
   cash: number | null
   busyTicker: string | null
-  onAdd: (ticker: string, amount: number | null) => Promise<void>
+  onAdd: (ticker: string, amount: number | null, paidFromCash: number | null) => Promise<void>
   onSelectTicker: (ticker: string) => void
 }) {
   const [sort, setSort] = useState<SortKey>('strength')
@@ -259,7 +288,8 @@ function BuyTable({
               const over = overCash.has(c.ticker)
               const busy = busyTicker === c.ticker
               return (
-                <tr key={c.ticker} className="border-b border-border last:border-b-0 align-middle">
+                <Fragment key={c.ticker}>
+                <tr className={cn('border-b border-border last:border-b-0 align-middle', adding === c.ticker && 'bg-muted/40 border-b-0')}>
                   <td className="py-2.5 pl-5">
                     <TickerLink
                       ticker={c.ticker}
@@ -296,46 +326,48 @@ function BuyTable({
                           setAdding(c.ticker)
                         }}
                         disabled={busy}
-                        aria-label={`Add ${c.ticker} to holdings`}
+                        aria-label={`Record a buy of ${c.ticker}`}
+                        className="whitespace-nowrap"
                       >
-                        Add
+                        Record buy
                       </Button>
                     )}
                   </td>
                 </tr>
+                {adding === c.ticker && (
+                  // Opens under the row it belongs to, not below the whole table.
+                  <tr className="border-b border-border bg-muted/40">
+                    <td colSpan={7} className="px-5 pb-4 pt-1">
+                      <RecordBuyForm
+                        ticker={c.ticker}
+                        suggested={c.suggested_shares}
+                        price={c.close}
+                        cash={cash}
+                        busy={busy}
+                        onCancel={() => setAdding(null)}
+                        onSave={(amount, paid) => {
+                          const ticker = c.ticker
+                          onAdd(ticker, amount, paid)
+                            .then(() => setAdding(null))
+                            .catch((e: unknown) =>
+                              setRowError({ ticker, message: e instanceof Error ? e.message : 'Could not record it.' }),
+                            )
+                        }}
+                      />
+                      {rowError?.ticker === c.ticker && (
+                        <p role="alert" className="mt-2 text-xs text-destructive">
+                          {rowError.message}
+                        </p>
+                      )}
+                    </td>
+                  </tr>
+                )}
+                </Fragment>
               )
             })}
           </tbody>
         </table>
       </div>
-
-      {adding && (
-        <div className="px-5 py-3 border-t border-border bg-muted/40">
-          <p className="text-xs text-muted-foreground mb-2 text-right">
-            Record <span className="font-mono font-medium text-foreground">{adding}</span> as a holding
-          </p>
-          <AddAmount
-            key={adding}
-            ticker={adding}
-            suggested={candidates.find((c) => c.ticker === adding)?.suggested_shares ?? null}
-            busy={busyTicker === adding}
-            onCancel={() => setAdding(null)}
-            onSave={(amount) => {
-              const ticker = adding
-              onAdd(ticker, amount)
-                .then(() => setAdding(null))
-                .catch((e: unknown) =>
-                  setRowError({ ticker, message: e instanceof Error ? e.message : 'Could not add it.' }),
-                )
-            }}
-          />
-          {rowError?.ticker === adding && (
-            <p role="alert" className="mt-1.5 text-right text-xs text-destructive">
-              {rowError.message}
-            </p>
-          )}
-        </div>
-      )}
 
       <p className="px-5 py-3 border-t border-border text-xs text-muted-foreground tnum">
         All {buyable.length} would cost{' '}
@@ -346,9 +378,11 @@ function BuyTable({
             against <span className="font-medium text-foreground">{formatMoney(cash)}</span> cash.
             {cash <= 0 && total > 0
               ? ' Buying any of them means adding cash or selling something first.'
-              : overCash.size > 0
-                ? ` Cash covers the strongest ${buyable.length - overCash.size}; the rest are marked.`
-                : null}
+              : overCash.size === buyable.length
+                ? ' Cash covers none of them on its own; each is marked.'
+                : overCash.size > 0
+                  ? ` Cash covers the strongest ${buyable.length - overCash.size}; the rest are marked.`
+                  : null}
           </>
         )}
       </p>
@@ -366,6 +400,7 @@ export function OrderTicket({
   candidatesError,
   busyTicker,
   onAdd,
+  onSell,
   onSelectTicker,
   onRetry,
 }: {
@@ -377,7 +412,8 @@ export function OrderTicket({
   holdingsError: string | null
   candidatesError: string | null
   busyTicker: string | null
-  onAdd: (ticker: string, amount: number | null) => Promise<void>
+  onAdd: (ticker: string, amount: number | null, paidFromCash: number | null) => Promise<void>
+  onSell: (ticker: string, price: number | null, toCash: boolean) => void
   onSelectTicker: (ticker: string) => void
   onRetry: () => void
 }) {
@@ -415,7 +451,7 @@ export function OrderTicket({
         ) : holdingsError ? (
           <PanelError message={holdingsError} onRetry={onRetry} />
         ) : (
-          <SellLines holdings={holdings} onSelectTicker={onSelectTicker} />
+          <SellLines holdings={holdings} busyTicker={busyTicker} onSell={onSell} onSelectTicker={onSelectTicker} />
         )}
       </section>
 

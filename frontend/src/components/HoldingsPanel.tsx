@@ -1,7 +1,9 @@
 import { AlertTriangle, Briefcase, Pencil, Trash2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import type { QueuedAction } from '../lib/trades'
 import type { Holding } from '../lib/api'
 import { formatMoney, formatShares, unitFor } from '../lib/format'
+import { RecordSaleForm } from './TradeForms'
 import { dayChangePct, isLive, isTrading } from '../lib/holdings'
 import { AddHoldingForm } from './AddHoldingForm'
 import { DayChange } from './DayChange'
@@ -120,21 +122,47 @@ function AmountCell({
   )
 }
 
+function QueuedRow({ holding, action, onUndo }: { holding: Holding; action: QueuedAction; onUndo: () => void }) {
+  // Stays where it was, struck through, with its own Undo — the row
+  // vanishing was the confirmation before, and it took the focus with it.
+  return (
+    <tr className="border-b border-border bg-muted/40">
+      <td colSpan={6} className="py-2.5 px-5">
+        <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] tnum">
+          <span className="font-mono font-semibold line-through text-muted-foreground">{holding.ticker}</span>
+          <span className="text-muted-foreground">
+            {action.kind === 'sell'
+              ? `Sale recorded${action.proceeds != null ? ` · ${formatMoney(action.proceeds, 2)} to cash` : ''}`
+              : 'Deleted'}
+            {' · sending in a few seconds'}
+          </span>
+          <Button variant="ghost" onClick={onUndo} className="ml-auto">
+            Undo
+          </Button>
+        </span>
+      </td>
+    </tr>
+  )
+}
+
 function HoldingRow({
   holding,
   busy,
   error,
-  onRemove,
+  onSell,
+  onDelete,
   onUpdateShares,
   onSelectTicker,
 }: {
   holding: Holding
   busy: boolean
   error: string | null
-  onRemove: (ticker: string) => void
+  onSell: (ticker: string, price: number | null, toCash: boolean) => void
+  onDelete: (ticker: string) => void
   onUpdateShares: (ticker: string, shares: number | null) => void
   onSelectTicker: (ticker: string) => void
 }) {
+  const [selling, setSelling] = useState(false)
   const sig = holding.signal
   const isExit = sig?.exit_signal ?? false
   const headroom = exitHeadroom(holding)
@@ -199,18 +227,48 @@ function HoldingRow({
             `${headroom.toFixed(1)}%`
           )}
         </td>
-        <td className="py-2 pr-5 pl-3 text-right">
+        <td className="py-2 pr-5 pl-3 text-right whitespace-nowrap">
+          {/* Two different acts: a sale moves money to cash; delete is for
+              a holding that should never have been recorded. */}
+          <Button
+            variant="ghost"
+            onClick={() => setSelling((v) => !v)}
+            disabled={busy}
+            aria-expanded={selling}
+            aria-label={`Record the sale of ${holding.ticker}`}
+            className="px-2"
+          >
+            Sold
+          </Button>
           <Button
             variant="destructiveGhost"
-            onClick={() => onRemove(holding.ticker)}
+            onClick={() => onDelete(holding.ticker)}
             disabled={busy}
-            aria-label={`Remove ${holding.ticker} from holdings`}
+            aria-label={`Delete ${holding.ticker}: for a mistake, not a sale`}
+            title="Delete (for a mistake, not a sale)"
             className="px-2"
           >
             <Trash2 size={13} aria-hidden="true" />
           </Button>
         </td>
       </tr>
+      {selling && (
+        <tr className="border-b border-border bg-muted/40">
+          <td colSpan={6} className="px-5 pb-4 pt-2">
+            <RecordSaleForm
+              ticker={holding.ticker}
+              amount={holding.shares}
+              price={holding.quote?.price ?? sig?.close ?? null}
+              busy={busy}
+              onCancel={() => setSelling(false)}
+              onConfirm={(price, toCash) => {
+                setSelling(false)
+                onSell(holding.ticker, price, toCash)
+              }}
+            />
+          </td>
+        </tr>
+      )}
       {error && (
         <tr className="border-b border-border">
           <td colSpan={6} className="px-5 pb-2.5 -mt-1 text-xs text-destructive" role="alert">
@@ -224,25 +282,32 @@ function HoldingRow({
 
 export function HoldingsPanel({
   holdings,
+  queued,
   loading,
   error,
   busyTicker,
   rowErrors,
   addError,
   onAdd,
-  onRemove,
+  onSell,
+  onDelete,
+  onUndo,
   onUpdateShares,
   onSelectTicker,
   onRetry,
 }: {
   holdings: Holding[]
+  /** A sale or deletion in its undo window; its row stays, marked. */
+  queued: QueuedAction | null
   loading: boolean
   error: string | null
   busyTicker: string | null
   rowErrors: Record<string, string>
   addError: string | null
   onAdd: (ticker: string, shares: number | null) => Promise<void>
-  onRemove: (ticker: string) => void
+  onSell: (ticker: string, price: number | null, toCash: boolean) => void
+  onDelete: (ticker: string) => void
+  onUndo: () => void
   onUpdateShares: (ticker: string, shares: number | null) => void
   onSelectTicker: (ticker: string) => void
   onRetry: () => void
@@ -255,9 +320,10 @@ export function HoldingsPanel({
     return ax - bx || a.ticker.localeCompare(b.ticker)
   })
 
-  const quoted = holdings.filter((h) => h.quote?.price != null)
+  const live = queued ? holdings.filter((h) => h.ticker !== queued.ticker) : holdings
+  const quoted = live.filter((h) => h.quote?.price != null)
   const trading = quoted.filter(isTrading)
-  const total = holdings.reduce((sum, h) => sum + (h.market_value ?? 0), 0)
+  const total = live.reduce((sum, h) => sum + (h.market_value ?? 0), 0)
 
   // One holding in session used to mark the whole panel "Live" — gold
   // futures at 21:00 ET made five closed equities read as moving. Live is
@@ -281,7 +347,7 @@ export function HoldingsPanel({
             ? undefined
             : holdings.length === 0
               ? 'Nothing tracked yet'
-              : `${holdings.length} position${holdings.length === 1 ? '' : 's'} · ${formatMoney(total)}`
+              : `${live.length} position${live.length === 1 ? '' : 's'} · ${formatMoney(total)}`
         }
         action={
           liveSummary && (
@@ -336,17 +402,22 @@ export function HoldingsPanel({
               </tr>
             </thead>
             <tbody>
-              {sorted.map((h) => (
-                <HoldingRow
-                  key={h.ticker}
-                  holding={h}
-                  busy={busyTicker === h.ticker}
-                  error={rowErrors[h.ticker] ?? null}
-                  onRemove={onRemove}
-                  onUpdateShares={onUpdateShares}
-                  onSelectTicker={onSelectTicker}
-                />
-              ))}
+              {sorted.map((h) =>
+                queued?.ticker === h.ticker ? (
+                  <QueuedRow key={h.ticker} holding={h} action={queued} onUndo={onUndo} />
+                ) : (
+                  <HoldingRow
+                    key={h.ticker}
+                    holding={h}
+                    busy={busyTicker === h.ticker}
+                    error={rowErrors[h.ticker] ?? null}
+                    onSell={onSell}
+                    onDelete={onDelete}
+                    onUpdateShares={onUpdateShares}
+                    onSelectTicker={onSelectTicker}
+                  />
+                ),
+              )}
             </tbody>
           </table>
         </div>

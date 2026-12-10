@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { CHART_RANGES, type ChartRange, type TickerDetail as TickerDetailData } from '../lib/api'
 import { formatPrice } from '../lib/format'
 import { dayChangePct, isLive } from '../lib/holdings'
-import { AddAmount } from './AddAmount'
+import { RecordBuyForm, RecordSaleForm } from './TradeForms'
 import { DayChange } from './DayChange'
 import { PriceChart } from './PriceChart'
 import { TickerStats } from './TickerStats'
@@ -48,8 +48,12 @@ export function TickerDetail({
   range,
   onRangeChange,
   onBack,
+  cash,
+  queued,
   onAdd,
-  onRemove,
+  onSell,
+  onDelete,
+  onUndo,
   busy,
 }: {
   ticker: string
@@ -59,11 +63,17 @@ export function TickerDetail({
   range: ChartRange
   onRangeChange: (range: ChartRange) => void
   onBack: () => void
-  onAdd: (ticker: string, amount: number | null) => Promise<void>
-  onRemove: (ticker: string) => void
+  cash: number | null
+  /** This ticker's sale or deletion is waiting out its undo window. */
+  queued: boolean
+  onAdd: (ticker: string, amount: number | null, paidFromCash: number | null) => Promise<void>
+  onSell: (ticker: string, price: number | null, toCash: boolean) => void
+  onDelete: (ticker: string) => void
+  onUndo: () => void
   busy: boolean
 }) {
   const [adding, setAdding] = useState(false)
+  const [selling, setSelling] = useState(false)
   const [addError, setAddError] = useState<string | null>(null)
 
   const back = (
@@ -154,36 +164,69 @@ export function TickerDetail({
             </p>
           </div>
           {detail.quote && <LiveBadge live={openNow} />}
-          {detail.held ? (
-            <Button
-              variant="destructiveGhost"
-              onClick={() => onRemove(detail.ticker)}
-              disabled={busy}
-              aria-label={`Remove ${detail.ticker} from holdings`}
-            >
-              <Trash2 size={14} aria-hidden="true" />
-              Remove
-            </Button>
+          {detail.held && queued ? (
+            <span className="flex items-center gap-2 text-[13px] text-muted-foreground">
+              Recorded; sending in a few seconds
+              <Button variant="secondary" onClick={onUndo}>
+                Undo
+              </Button>
+            </span>
+          ) : detail.held ? (
+            !selling && (
+              <span className="flex items-center gap-1">
+                <Button variant="secondary" onClick={() => setSelling(true)} disabled={busy}>
+                  Record sale
+                </Button>
+                <Button
+                  variant="destructiveGhost"
+                  onClick={() => onDelete(detail.ticker)}
+                  disabled={busy}
+                  aria-label={`Delete ${detail.ticker}: for a mistake, not a sale`}
+                  title="Delete (for a mistake, not a sale)"
+                  className="px-2"
+                >
+                  <Trash2 size={14} aria-hidden="true" />
+                </Button>
+              </span>
+            )
           ) : (
             !adding && (
               <Button variant="secondary" onClick={() => setAdding(true)} disabled={busy}>
                 <Plus size={14} aria-hidden="true" />
-                Add to holdings
+                Record buy
               </Button>
             )
           )}
         </div>
 
+        {selling && detail.held && !queued && (
+          <div className="basis-full rounded-lg border border-border bg-card px-4 py-3">
+            <RecordSaleForm
+              ticker={detail.ticker}
+              amount={detail.shares}
+              price={price}
+              busy={busy}
+              onCancel={() => setSelling(false)}
+              onConfirm={(p, toCash) => {
+                setSelling(false)
+                onSell(detail.ticker, p, toCash)
+              }}
+            />
+          </div>
+        )}
+
         {adding && !detail.held && (
-          <div className="basis-full">
-            <AddAmount
+          <div className="basis-full rounded-lg border border-border bg-card px-4 py-3">
+            <RecordBuyForm
               ticker={detail.ticker}
               suggested={s.suggested_shares}
+              price={s.close}
+              cash={cash}
               busy={busy}
               onCancel={() => setAdding(false)}
-              onSave={(amount) => {
+              onSave={(amount, paid) => {
                 setAddError(null)
-                onAdd(detail.ticker, amount)
+                onAdd(detail.ticker, amount, paid)
                   .then(() => setAdding(false))
                   .catch((e: unknown) => setAddError(e instanceof Error ? e.message : 'Could not add it.'))
               }}

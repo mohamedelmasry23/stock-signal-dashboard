@@ -9,6 +9,8 @@ import { OrderTicket } from './components/OrderTicket'
 import { TickerDetail } from './components/TickerDetail'
 import { TodayHeading } from './components/TodayHeading'
 import { Button } from './components/ui'
+import { formatMoney } from './lib/format'
+import type { QueuedAction } from './lib/trades'
 import { useHashRoute } from './hooks/useHashRoute'
 import {
   ApiError,
@@ -26,7 +28,8 @@ import {
 
 type Resource = 'status' | 'account' | 'holdings' | 'candidates' | 'watch' | 'backtest'
 
-const UNDO_MS = 8000
+const UNDO_MS = 10_000
+
 
 function message(e: unknown, fallback: string): string {
   return e instanceof ApiError ? e.message : fallback
@@ -36,6 +39,66 @@ function message(e: unknown, fallback: string): string {
  *  so one explanation beats six identical errors. */
 function unreachable(e: unknown): boolean {
   return e instanceof ApiError && [0, 502, 503, 504].includes(e.status)
+}
+
+/**
+ * The account as it will be once the queued action is sent, so the Account
+ * line doesn't keep counting a holding that has visibly gone, or miss the
+ * proceeds of a sale that is only waiting out its undo window.
+ */
+function withQueued(account: Account | null, holdings: Holding[], q: QueuedAction | null): Account | null {
+  if (!account || !q) return account
+  const value = holdings.find((h) => h.ticker === q.ticker)?.market_value ?? 0
+  const cash = account.cash_balance + (q.proceeds ?? 0)
+  const positions = account.positions_value - value
+  const equity = account.equity_source === 'derived' ? positions + cash : account.equity
+  return {
+    ...account,
+    cash_balance: cash,
+    positions_value: positions,
+    equity,
+    risk_dollars: equity * account.risk_fraction,
+  }
+}
+
+function UndoToast({
+  action,
+  onUndo,
+  onPause,
+  onResume,
+}: {
+  action: QueuedAction
+  onUndo: () => void
+  onPause: () => void
+  onResume: () => void
+}) {
+  const button = useRef<HTMLButtonElement>(null)
+  // Focus follows the action: the control that triggered it has gone, and
+  // dropping focus to <body> would strand a keyboard user (WCAG 2.4.3).
+  useEffect(() => {
+    button.current?.focus()
+  }, [action])
+
+  return (
+    <div
+      // Pauses under the pointer, not on focus: focus is moved here on
+      // purpose, and pausing on it would hold the action open indefinitely.
+      onPointerEnter={onPause}
+      onPointerLeave={onResume}
+      className="pointer-events-auto flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-border bg-popover px-4 py-2.5 text-[13px] tnum shadow-[0_8px_24px_-8px_rgb(0_0_0_/_0.35)]"
+    >
+      <span>
+        {action.kind === 'sell' ? 'Sold' : 'Deleted'}{' '}
+        <span className="font-mono font-medium">{action.ticker}</span>
+        {action.proceeds != null && (
+          <span className="text-muted-foreground"> · {formatMoney(action.proceeds, 2)} to cash</span>
+        )}
+      </span>
+      <Button ref={button} variant="secondary" onClick={onUndo}>
+        Undo
+      </Button>
+    </div>
+  )
 }
 
 function Kbd({ children }: { children: string }) {
@@ -69,14 +132,17 @@ export default function App() {
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({})
   const [busyTicker, setBusyTicker] = useState<string | null>(null)
 
-  // A removal waits UNDO_MS before it's sent, so the trash button can be
-  // taken back. Closing the tab inside that window keeps the holding — the
-  // safe direction to fail in.
-  const [undo, setUndo] = useState<{ ticker: string; timer: number } | null>(null)
-  const undoRef = useRef(undo)
-  useEffect(() => {
-    undoRef.current = undo
-  }, [undo])
+  // A sale or deletion waits UNDO_MS before it's sent, so it can be taken
+  // back. Closing the tab inside that window keeps the holding — the safe
+  // direction to fail in. The timer pauses while the Undo control is
+  // hovered (WCAG 2.2.1).
+  const [queued, setQueued] = useState<QueuedAction | null>(null)
+  const queuedRef = useRef<QueuedAction | null>(null)
+  const undoTimer = useRef<{ id: number | null; remaining: number; startedAt: number }>({
+    id: null,
+    remaining: UNDO_MS,
+    startedAt: 0,
+  })
 
   const [detail, setDetail] = useState<TickerDetailData | null>(null)
   const [detailRange, setDetailRange] = useState<ChartRange>('1Y')
@@ -193,17 +259,29 @@ export default function App() {
   }, [load, loadDetail, loadBacktest, route.view])
 
   const addHolding = useCallback(
-    async (ticker: string, shares: number | null) => {
+    async (ticker: string, shares: number | null, paidFromCash: number | null = null) => {
+      // Adding back a ticker whose sale or deletion is still in its undo
+      // window means "undo that": the holding was never removed on the
+      // server, so a POST would only collide with it (409).
+      if (queuedRef.current?.ticker === ticker) {
+        cancelQueuedRef.current()
+        const held = holdings.find((h) => h.ticker === ticker)
+        if (held && shares != null && shares !== held.shares) {
+          await api.updateShares(ticker, shares)
+          await loadHoldingsAndAccount(true)
+        }
+        return
+      }
       setBusyTicker(ticker)
       try {
-        await api.addHolding(ticker, shares)
+        await api.addHolding(ticker, shares, paidFromCash)
         await Promise.all([loadHoldingsAndAccount(true), track('candidates', api.entryCandidates(10), setCandidates, 'Could not load breakouts.')])
         if (route.ticker === ticker) void loadDetail()
       } finally {
         setBusyTicker(null)
       }
     },
-    [loadHoldingsAndAccount, track, route.ticker, loadDetail],
+    [loadHoldingsAndAccount, track, route.ticker, loadDetail, holdings],
   )
 
   const addFromForm = useCallback(
@@ -219,50 +297,106 @@ export default function App() {
     [addHolding],
   )
 
-  const commitRemoval = useCallback(
-    async (ticker: string) => {
+  const commit = useCallback(
+    async (action: QueuedAction) => {
+      const { ticker } = action
       setBusyTicker(ticker)
       try {
-        await api.removeHolding(ticker)
+        if (action.kind === 'sell') await api.sellHolding(ticker, action.price, action.toCash)
+        else await api.removeHolding(ticker)
         setRowErrors((e) => {
           const next = { ...e }
           delete next[ticker]
           return next
         })
       } catch (e) {
-        setRowErrors((prev) => ({ ...prev, [ticker]: message(e, 'Could not remove it.') }))
+        setRowErrors((prev) => ({
+          ...prev,
+          [ticker]: message(e, action.kind === 'sell' ? 'Could not record the sale.' : 'Could not delete it.'),
+        }))
       } finally {
         setBusyTicker(null)
-        await loadHoldingsAndAccount(true)
+        // Cash and equity moved, so every suggested size did too.
+        await Promise.all([
+          loadHoldingsAndAccount(true),
+          track('candidates', api.entryCandidates(10), setCandidates, 'Could not load breakouts.'),
+        ])
         if (route.ticker === ticker) void loadDetail()
       }
     },
-    [loadHoldingsAndAccount, route.ticker, loadDetail],
+    [loadHoldingsAndAccount, track, route.ticker, loadDetail],
   )
 
-  const removeHolding = useCallback(
-    (ticker: string) => {
-      // One pending removal at a time: a second one sends the first now.
-      const prev = undoRef.current
-      if (prev) {
-        window.clearTimeout(prev.timer)
-        void commitRemoval(prev.ticker)
-      }
-      const timer = window.setTimeout(() => {
-        setUndo(null)
-        void commitRemoval(ticker)
-      }, UNDO_MS)
-      setUndo({ ticker, timer })
+  const clearUndoTimer = () => {
+    const t = undoTimer.current
+    if (t.id != null) window.clearTimeout(t.id)
+    t.id = null
+  }
+
+  const startUndoTimer = useCallback(
+    (ms: number) => {
+      clearUndoTimer()
+      const t = undoTimer.current
+      t.remaining = ms
+      t.startedAt = Date.now()
+      t.id = window.setTimeout(() => {
+        const action = queuedRef.current
+        queuedRef.current = null
+        setQueued(null)
+        t.id = null
+        if (action) void commit(action)
+      }, ms)
     },
-    [commitRemoval],
+    [commit],
   )
 
-  const cancelRemoval = useCallback(() => {
-    const prev = undoRef.current
-    if (!prev) return
-    window.clearTimeout(prev.timer)
-    setUndo(null)
+  const queue = useCallback(
+    (action: QueuedAction) => {
+      // One queued action at a time: a second one sends the first now.
+      const prev = queuedRef.current
+      clearUndoTimer()
+      if (prev) void commit(prev)
+      queuedRef.current = action
+      setQueued(action)
+      startUndoTimer(UNDO_MS)
+    },
+    [commit, startUndoTimer],
+  )
+
+  const cancelQueued = useCallback(() => {
+    clearUndoTimer()
+    queuedRef.current = null
+    setQueued(null)
   }, [])
+  const cancelQueuedRef = useRef(cancelQueued)
+  useEffect(() => {
+    cancelQueuedRef.current = cancelQueued
+  }, [cancelQueued])
+
+  const pauseUndo = useCallback(() => {
+    const t = undoTimer.current
+    if (t.id == null) return
+    clearUndoTimer()
+    t.remaining = Math.max(1000, t.remaining - (Date.now() - t.startedAt))
+  }, [])
+
+  const resumeUndo = useCallback(() => {
+    if (queuedRef.current && undoTimer.current.id == null) startUndoTimer(undoTimer.current.remaining)
+  }, [startUndoTimer])
+
+  const deleteHolding = useCallback(
+    (ticker: string) => queue({ kind: 'delete', ticker, price: null, toCash: false, proceeds: null }),
+    [queue],
+  )
+
+  const sellHolding = useCallback(
+    (ticker: string, price: number | null, toCash: boolean) => {
+      const held = holdings.find((h) => h.ticker === ticker)
+      const proceeds = toCash && price != null && held?.shares != null ? held.shares * price : null
+      queue({ kind: 'sell', ticker, price, toCash, proceeds })
+    },
+    [queue, holdings],
+  )
 
   const updateAccount = useCallback(
     async (patch: AccountPatch) => {
@@ -326,7 +460,8 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey)
   }, [refresh, route.view, goTo])
 
-  const visibleHoldings = undo ? holdings.filter((h) => h.ticker !== undo.ticker) : holdings
+  const visibleHoldings = queued ? holdings.filter((h) => h.ticker !== queued.ticker) : holdings
+  const shownAccount = withQueued(account, holdings, queued)
   const exits = visibleHoldings.filter((h) => h.signal?.exit_signal).length
   const refreshing = pending.size > 0 || detailRefreshing
   const firstLoad = (key: Resource) => pending.has(key)
@@ -372,8 +507,12 @@ export default function App() {
               range={detailRange}
               onRangeChange={setDetailRange}
               onBack={() => goTo('dashboard')}
+              cash={shownAccount?.cash_balance ?? null}
+              queued={queued?.ticker === route.ticker}
               onAdd={addHolding}
-              onRemove={removeHolding}
+              onSell={sellHolding}
+              onDelete={deleteHolding}
+              onUndo={cancelQueued}
               busy={busyTicker === route.ticker}
             />
           ) : route.view === 'research' ? (
@@ -400,29 +539,33 @@ export default function App() {
                 breakouts={candidates.length}
                 loading={firstLoad('status') || firstLoad('candidates')}
               />
-              <AccountPanel account={account} loading={firstLoad('account')} onUpdate={updateAccount} />
+              <AccountPanel account={shownAccount} loading={firstLoad('account')} onUpdate={updateAccount} />
               <OrderTicket
                 holdings={visibleHoldings}
                 candidates={candidates}
-                account={account}
+                account={shownAccount}
                 asOf={status?.signals_as_of ?? null}
                 loading={firstLoad('holdings') || firstLoad('candidates')}
                 holdingsError={errors.holdings ?? null}
                 candidatesError={errors.candidates ?? null}
                 busyTicker={busyTicker}
                 onAdd={addHolding}
+                onSell={sellHolding}
                 onSelectTicker={openTicker}
                 onRetry={refresh}
               />
               <HoldingsPanel
-                holdings={visibleHoldings}
+                holdings={holdings}
+                queued={queued}
                 loading={firstLoad('holdings')}
                 error={errors.holdings ?? null}
                 busyTicker={busyTicker}
                 rowErrors={rowErrors}
                 addError={addError}
                 onAdd={addFromForm}
-                onRemove={removeHolding}
+                onSell={sellHolding}
+                onDelete={deleteHolding}
+                onUndo={cancelQueued}
                 onUpdateShares={(t, s) => void updateShares(t, s)}
                 onSelectTicker={openTicker}
                 onRetry={refresh}
@@ -451,15 +594,8 @@ export default function App() {
       </div>
 
       <div aria-live="polite" className="fixed inset-x-0 bottom-4 z-40 flex justify-center px-4 pointer-events-none">
-        {undo && (
-          <div className="pointer-events-auto flex items-center gap-3 rounded-lg border border-border bg-popover px-4 py-2.5 text-[13px] shadow-[0_8px_24px_-8px_rgb(0_0_0_/_0.35)]">
-            <span>
-              Removed <span className="font-mono font-medium">{undo.ticker}</span>
-            </span>
-            <Button variant="secondary" onClick={cancelRemoval}>
-              Undo
-            </Button>
-          </div>
+        {queued && (
+          <UndoToast action={queued} onUndo={cancelQueued} onPause={pauseUndo} onResume={resumeUndo} />
         )}
       </div>
     </div>

@@ -233,6 +233,13 @@ export interface TickerDetail {
   history_available: boolean
 }
 
+export interface SaleOut {
+  ticker: string
+  /** amount x fill price credited to cash; null when the sale skipped cash. */
+  proceeds: number | null
+  cash_balance: number
+}
+
 export interface AccountPatch {
   cash_balance?: number
   risk_fraction?: number
@@ -311,10 +318,20 @@ export const api = {
   updateAccount: (patch: AccountPatch) =>
     request<Account>('/account', { method: 'PATCH', body: JSON.stringify(patch) }),
 
-  addHolding: (ticker: string, shares: number | null) =>
+  /** `paidFromCash` takes the purchase out of cash in the same write; leave
+   *  it null to record a holding without touching cash. */
+  addHolding: (ticker: string, shares: number | null, paidFromCash: number | null = null) =>
     request<Holding>('/holdings', {
       method: 'POST',
-      body: JSON.stringify({ ticker, shares }),
+      body: JSON.stringify({ ticker, shares, ...(paidFromCash ? { paid_from_cash: paidFromCash } : {}) }),
+    }),
+
+  /** Records a sale: removes the holding and, with `toCash`, credits
+   *  amount x price to cash in one transaction. */
+  sellHolding: (ticker: string, price: number | null, toCash: boolean) =>
+    request<SaleOut>(`/holdings/${encodeURIComponent(ticker)}/sell`, {
+      method: 'POST',
+      body: JSON.stringify({ price, to_cash: toCash }),
     }),
 
   updateShares: (ticker: string, shares: number | null) =>

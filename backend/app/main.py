@@ -195,6 +195,22 @@ def add_holding(payload: schemas.HoldingCreate, db: Session = Depends(get_db)):
     if existing:
         raise HTTPException(409, f"{ticker} is already in holdings")
 
+    # Paying from cash happens in the same transaction as the insert. Done
+    # as two requests from the browser, a failure between them would leave
+    # the holding recorded and the cash untouched — equity inflated by the
+    # whole purchase, which is the bug this exists to fix.
+    if payload.paid_from_cash:
+        settings = get_settings(db)
+        cash = settings.cash_balance or 0.0
+        if payload.paid_from_cash > cash + 0.005:
+            raise HTTPException(
+                400,
+                f"That's ${payload.paid_from_cash:,.2f} but cash is ${cash:,.2f}. "
+                "Add the cash first, or record the buy without paying from cash.",
+            )
+        settings.cash_balance = round(cash - payload.paid_from_cash, 2)
+        settings.updated_at = utcnow()
+
     h = models.Holding(ticker=ticker, shares=payload.shares, added_at=utcnow())
     db.add(h)
     db.commit()
@@ -217,7 +233,10 @@ def update_holding(ticker: str, payload: schemas.HoldingUpdate, db: Session = De
     if not h:
         raise HTTPException(404, f"{ticker} not found in holdings")
 
-    if payload.shares is not None:
+    # An explicit null clears the amount; leaving the field out changes
+    # nothing. Checking `is not None` could never clear it, so an emptied
+    # field looked saved in the UI and came back on the next load.
+    if "shares" in payload.model_fields_set:
         h.shares = payload.shares
     db.commit()
     db.refresh(h)
@@ -240,6 +259,42 @@ def remove_holding(ticker: str, db: Session = Depends(get_db)):
     db.delete(h)
     db.commit()
     return None
+
+
+@app.post(
+    "/api/holdings/{ticker}/sell",
+    response_model=schemas.SaleOut,
+    dependencies=[Depends(require_write_access)],
+)
+def sell_holding(ticker: str, payload: schemas.HoldingSell, db: Session = Depends(get_db)):
+    """Records a sale: removes the holding and, unless told not to, credits
+    amount x fill price to cash — in one transaction, so equity never
+    double-counts or loses the position's value in between.
+
+    DELETE stays for removing a holding that was never real (a typo, a
+    test); this is for a position that was actually sold.
+    """
+    ticker = ticker.upper()
+    h = db.query(models.Holding).filter(models.Holding.ticker == ticker).first()
+    if not h:
+        raise HTTPException(404, f"{ticker} not found in holdings")
+
+    proceeds = None
+    settings = get_settings(db)
+    if payload.to_cash:
+        if h.shares is None:
+            raise HTTPException(
+                400, f"No amount is recorded for {ticker}, so the proceeds can't be worked out."
+            )
+        if payload.price is None:
+            raise HTTPException(400, "A fill price is needed to credit the proceeds to cash.")
+        proceeds = round(h.shares * payload.price, 2)
+        settings.cash_balance = round((settings.cash_balance or 0.0) + proceeds, 2)
+        settings.updated_at = utcnow()
+
+    db.delete(h)
+    db.commit()
+    return schemas.SaleOut(ticker=ticker, proceeds=proceeds, cash_balance=settings.cash_balance)
 
 
 @app.get("/api/entry-candidates", response_model=List[schemas.EntryCandidateOut])

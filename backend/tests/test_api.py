@@ -319,3 +319,88 @@ def test_survivorship_caveat_reflects_which_runs_are_present(client, db):
     assert "only companies that survived" not in both
 
 
+
+
+# --- Recording trades moves cash ------------------------------------------
+#
+# Equity is holdings + cash. Recording a buy without spending cash, or a sale
+# without crediting it, inflates or deflates equity by the whole position —
+# and every suggested size is computed from equity.
+
+
+def test_a_buy_paid_from_cash_debits_it_in_the_same_write(client, db):
+    add_signal(db, "GLD", close=100.0)
+    client.patch("/api/account", json={"cash_balance": 1_000})
+
+    response = client.post("/api/holdings", json={"ticker": "GLD", "shares": 3, "paid_from_cash": 300})
+
+    assert response.status_code == 201
+    account = client.get("/api/account").json()
+    assert account["cash_balance"] == 700
+    # 3 x 100 in holdings + 700 cash: the purchase moved money, it didn't make any.
+    assert account["equity"] == 1_000
+
+
+def test_a_buy_cash_cannot_cover_is_refused_and_records_nothing(client, db):
+    add_signal(db, "GLD", close=100.0)
+    client.patch("/api/account", json={"cash_balance": 100})
+
+    response = client.post("/api/holdings", json={"ticker": "GLD", "shares": 3, "paid_from_cash": 300})
+
+    assert response.status_code == 400
+    assert "cash" in response.json()["detail"]
+    assert client.get("/api/holdings").json() == []
+    assert client.get("/api/account").json()["cash_balance"] == 100
+
+
+def test_a_buy_without_paid_from_cash_leaves_cash_alone(client, db):
+    """Tracking something bought before the dashboard existed."""
+    client.patch("/api/account", json={"cash_balance": 500})
+    client.post("/api/holdings", json={"ticker": "GLD", "shares": 3})
+    assert client.get("/api/account").json()["cash_balance"] == 500
+
+
+def test_a_sale_removes_the_holding_and_credits_the_proceeds(client, db):
+    add_signal(db, "GLD", close=100.0)
+    client.post("/api/holdings", json={"ticker": "GLD", "shares": 2.5})
+
+    response = client.post("/api/holdings/GLD/sell", json={"price": 104.0})
+
+    assert response.status_code == 200
+    assert response.json() == {"ticker": "GLD", "proceeds": 260.0, "cash_balance": 260.0}
+    assert client.get("/api/holdings").json() == []
+
+
+def test_a_sale_can_skip_cash(client, db):
+    client.post("/api/holdings", json={"ticker": "GLD", "shares": 2})
+    response = client.post("/api/holdings/GLD/sell", json={"to_cash": False})
+    assert response.status_code == 200
+    assert response.json()["proceeds"] is None
+    assert client.get("/api/account").json()["cash_balance"] == 0
+
+
+def test_a_sale_to_cash_needs_a_price_and_an_amount(client, db):
+    client.post("/api/holdings", json={"ticker": "GLD", "shares": 2})
+    client.post("/api/holdings", json={"ticker": "SLV"})
+
+    assert client.post("/api/holdings/GLD/sell", json={}).status_code == 400
+    assert client.post("/api/holdings/SLV/sell", json={"price": 30}).status_code == 400
+    # Neither refusal removed anything.
+    assert {h["ticker"] for h in client.get("/api/holdings").json()} == {"GLD", "SLV"}
+
+
+def test_selling_an_unknown_ticker_is_a_404(client):
+    assert client.post("/api/holdings/NOPE/sell", json={"price": 1}).status_code == 404
+
+
+def test_an_explicit_null_clears_the_amount_and_omitting_it_does_not(client):
+    client.post("/api/holdings", json={"ticker": "GLD", "shares": 2})
+
+    assert client.patch("/api/holdings/GLD", json={}).json()["shares"] == 2
+    assert client.patch("/api/holdings/GLD", json={"shares": None}).json()["shares"] is None
+
+
+def test_selling_needs_write_access(client, monkeypatch):
+    monkeypatch.setattr("app.security.API_KEY", "s3cret")
+    client.post("/api/holdings", json={"ticker": "GLD", "shares": 1}, headers={"X-API-Key": "s3cret"})
+    assert client.post("/api/holdings/GLD/sell", json={"price": 1}).status_code == 401
