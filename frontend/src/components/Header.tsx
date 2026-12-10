@@ -71,6 +71,7 @@ export function Header({
   onNavigate,
   onRefresh,
   refreshing,
+  pricesAt,
 }: {
   status: Status | null
   loading: boolean
@@ -78,6 +79,8 @@ export function Header({
   onNavigate: (view: 'dashboard' | 'research') => void
   onRefresh: () => void
   refreshing: boolean
+  /** When live prices last arrived (ms since epoch). */
+  pricesAt: number | null
 }) {
   const { theme, toggle } = useTheme()
 
@@ -110,7 +113,8 @@ export function Header({
         {loading && !status ? (
           <Skeleton className="h-3 w-40" />
         ) : status ? (
-          <p className="flex items-center gap-1.5 text-xs text-muted-foreground tnum">
+          // Each segment stays on one line; the line wraps between them.
+          <p className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground tnum [&>span]:whitespace-nowrap">
             <span>
               {asOf ? `${shortDay(asOf)} close` : 'No signals yet'}
               {' · ran '}
@@ -123,10 +127,17 @@ export function Header({
                 · {scanned.toLocaleString()}/{universe.toLocaleString()} scanned
               </span>
             )}
+            {pricesAt != null && (
+              <span>
+                · prices{' '}
+                {new Date(pricesAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}
+              </span>
+            )}
             <InfoTip label="the last pipeline run" align="end">
-              Signals are computed once a day after the US close, at {absoluteTime(status.signals_last_updated)}{' '}
-              most recently. "Scanned" counts the tickers that run actually reached; below 95% of the
-              universe, tonight's lists are missing names.
+              Signals are computed once a day after the US close, most recently at{' '}
+              {absoluteTime(status.signals_last_updated)}. "Scanned" counts the tickers that run
+              reached; below 95% of the universe, tonight's lists are missing names. Reload fetches
+              current prices and the latest stored signals; it doesn't re-run the scan.
             </InfoTip>
           </p>
         ) : null}
@@ -143,14 +154,15 @@ export function Header({
           onClick={onRefresh}
           disabled={refreshing}
           aria-keyshortcuts="r"
-          title="Refresh (r)"
+          aria-label="Reload prices and signals"
+          title="Reload prices and the latest stored signals (r)"
         >
           <RefreshCw
             size={13}
             aria-hidden="true"
             className={cn(refreshing && 'animate-spin motion-reduce:animate-none')}
           />
-          Refresh
+          Reload
         </Button>
         <Button
           variant="ghost"

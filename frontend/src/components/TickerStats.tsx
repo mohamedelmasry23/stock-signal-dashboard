@@ -8,9 +8,9 @@ import { Card, StatTile } from './ui'
  *
  * Distance to exit is stated in ATRs rather than as a percentage, matching
  * how the stop is sized: 2 ATR of headroom means the same amount of risk
- * whether the ticker moves 0.5% or 5% on a normal day. The holdings table
- * says the same thing as a percentage because it's scanning many tickers at
- * a glance; here there's room to be exact.
+ * whether the ticker moves 0.5% or 5% on a normal day. The holdings table and
+ * the orders panel use the same unit, with the percentage as a second line,
+ * so the number can't change between views.
  */
 export function TickerStats({ detail }: { detail: TickerDetail }) {
   const s = detail.stats
@@ -50,6 +50,11 @@ export function TickerStats({ detail }: { detail: TickerDetail }) {
         <StatTile
           label="Distance to exit"
           value={headroom}
+          sub={
+            !flagged && s.close && s.donchian_low != null
+              ? `${(((s.close - s.donchian_low) / s.close) * 100).toFixed(1)}% of the close`
+              : undefined
+          }
           tone={flagged ? 'text-destructive' : undefined}
           info="How far the close sits above the 20-day low, in ATRs, the same unit the stop is sized in."
         />

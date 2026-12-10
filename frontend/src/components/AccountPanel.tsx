@@ -1,5 +1,5 @@
 import { Check, Pencil } from 'lucide-react'
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { Account, AccountPatch, EquitySource } from '../lib/api'
 import { formatMoney } from '../lib/format'
 import { Button, InfoTip, Input, Skeleton, cn } from './ui'
@@ -31,10 +31,14 @@ export function AccountPanel({
   account,
   loading,
   onUpdate,
+  editCashRequest = 0,
 }: {
   account: Account | null
   loading: boolean
   onUpdate: (patch: AccountPatch) => Promise<void>
+  /** Bumped by "Set cash" elsewhere on the page: opens the editor and puts
+   *  the cursor in the cash field. */
+  editCashRequest?: number
 }) {
   const [editing, setEditing] = useState(false)
   const [cashDraft, setCashDraft] = useState('')
@@ -44,6 +48,26 @@ export function AccountPanel({
   const [errors, setErrors] = useState<Partial<Record<Field, string>>>({})
   const [saved, setSaved] = useState<Field | null>(null)
   const formId = useId()
+  const section = useRef<HTMLElement>(null)
+
+  const focusCash = useRef(false)
+
+  useEffect(() => {
+    if (editCashRequest === 0) return
+    focusCash.current = true
+    setEditing(true)
+  }, [editCashRequest])
+
+  // Runs once the editor is actually in the DOM — focusing from the effect
+  // above would reach for an input that hasn't rendered yet.
+  useEffect(() => {
+    if (!editing || !focusCash.current) return
+    focusCash.current = false
+    section.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    const input = document.getElementById(`${formId}-cash`) as HTMLInputElement | null
+    input?.focus()
+    input?.select()
+  }, [editing, editCashRequest, formId])
 
   // Re-sync drafts whenever the server figure changes, so an edit made
   // elsewhere doesn't leave stale text in the inputs.
@@ -130,6 +154,7 @@ export function AccountPanel({
         <label className="flex items-center gap-2 text-xs">
           <span className="text-muted-foreground">{label}</span>
           <Input
+            id={`${formId}-${name}`}
             value={value}
             onChange={(e) => set(e.target.value)}
             onBlur={commit}
@@ -157,7 +182,7 @@ export function AccountPanel({
   }
 
   return (
-    <section aria-label="Account" className="mb-6 rounded-lg border border-border bg-card px-5 py-3">
+    <section ref={section} aria-label="Account" className="mb-6 scroll-mt-4 rounded-lg border border-border bg-card px-5 py-3">
       <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-[13px] tnum">
         <span className="flex items-center gap-1.5">
           <span className="text-muted-foreground">Equity</span>

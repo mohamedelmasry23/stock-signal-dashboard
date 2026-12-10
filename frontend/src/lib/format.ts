@@ -37,6 +37,16 @@ export function unitFor(ticker: string): string {
   return 'sh'
 }
 
+/** A suggested size, at a fixed two decimals so a column of them lines up:
+ *  "0.12 sh", "3.60 sh", "131.81 sh". A suggestion doesn't need the four
+ *  places a recorded holding does; the Record buy form keeps them. */
+export function formatSize(v: number | null | undefined, ticker: string): string {
+  if (v == null) return '—'
+  const unit = unitFor(ticker)
+  const n = v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+  return unit ? `${n} ${unit}` : n
+}
+
 /** "12.50 sh", "0.0450 oz" */
 export function formatAmount(v: number | null | undefined, ticker: string): string {
   if (v == null) return '—'

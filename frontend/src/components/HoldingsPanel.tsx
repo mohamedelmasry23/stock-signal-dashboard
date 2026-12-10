@@ -4,22 +4,12 @@ import type { QueuedAction } from '../lib/trades'
 import type { Holding } from '../lib/api'
 import { formatMoney, formatShares, unitFor } from '../lib/format'
 import { RecordSaleForm } from './TradeForms'
-import { dayChangePct, isLive, isTrading } from '../lib/holdings'
+import { dayChangePct, exitDistance, isLive, isTrading } from '../lib/holdings'
 import { AddHoldingForm } from './AddHoldingForm'
 import { DayChange } from './DayChange'
 import { TickerLink } from './TickerLink'
 import { Badge, Button, Card, CardHeader, EmptyState, InfoTip, Input, LiveBadge, PanelError, Skeleton, cn } from './ui'
 
-/**
- * How far the close sits above the 20-day Donchian low, as a percentage of
- * the close. The exit triggers when the close drops below that level, so
- * this is the headroom before this position signals an exit.
- */
-function exitHeadroom(h: Holding): number | null {
-  const s = h.signal
-  if (!s?.close || s.donchian_low == null || s.close <= 0) return null
-  return ((s.close - s.donchian_low) / s.close) * 100
-}
 
 /**
  * The amount held, shown as plain text with an explicit edit control.
@@ -165,7 +155,7 @@ function HoldingRow({
   const [selling, setSelling] = useState(false)
   const sig = holding.signal
   const isExit = sig?.exit_signal ?? false
-  const headroom = exitHeadroom(holding)
+  const distance = exitDistance(sig)
   const trading = isTrading(holding)
 
   return (
@@ -219,12 +209,17 @@ function HoldingRow({
         <td className="py-2.5 pl-4 text-right">
           {sig == null ? (
             <span className="text-xs text-muted-foreground">no signal yet</span>
-          ) : headroom === null ? (
+          ) : distance === null ? (
             '—'
           ) : isExit ? (
-            <span className="text-destructive font-medium">below</span>
+            <span className="text-destructive font-medium">below it</span>
           ) : (
-            `${headroom.toFixed(1)}%`
+            <>
+              {distance.atr != null ? `${distance.atr.toFixed(1)} ATR` : `${distance.pct.toFixed(1)}%`}
+              {distance.atr != null && (
+                <span className="block text-xs text-muted-foreground">{distance.pct.toFixed(1)}%</span>
+              )}
+            </>
           )}
         </td>
         <td className="py-2 pr-5 pl-3 text-right whitespace-nowrap">
@@ -389,10 +384,11 @@ export function HoldingsPanel({
                 <th scope="col" className="py-2 pl-4 font-normal text-right hidden md:table-cell">Today</th>
                 <th scope="col" className="py-2 pl-4 font-normal text-right">
                   <span className="inline-flex items-center gap-1">
-                    Above exit
-                    <InfoTip label="distance above exit" align="end">
-                      How far the last close sits above the 20-day low, as a percentage of the close.
-                      The exit fires when a close drops below that level.
+                    To exit
+                    <InfoTip label="distance to exit" align="end">
+                      How far the last close sits above the 20-day low, in ATRs (one day's typical
+                      move), with the percentage beneath. A close below that level is an exit
+                      signal: sell at the next open.
                     </InfoTip>
                   </span>
                 </th>

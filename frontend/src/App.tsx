@@ -129,6 +129,10 @@ export default function App() {
   const [offline, setOffline] = useState<string | null>(null)
 
   const [addError, setAddError] = useState<string | null>(null)
+  const [editCashRequest, setEditCashRequest] = useState(0)
+  // When live quotes last arrived, so the header can say how current the
+  // prices are — signals and prices age on different clocks.
+  const [pricesAt, setPricesAt] = useState<number | null>(null)
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({})
   const [busyTicker, setBusyTicker] = useState<string | null>(null)
 
@@ -178,7 +182,15 @@ export default function App() {
   const loadHoldingsAndAccount = useCallback(
     (live: boolean) =>
       Promise.all([
-        track('holdings', api.holdings(live), setHoldings, 'Could not load holdings.'),
+        track(
+          'holdings',
+          api.holdings(live),
+          (h) => {
+            setHoldings(h)
+            if (live) setPricesAt(Date.now())
+          },
+          'Could not load holdings.',
+        ),
         track('account', api.account(live), setAccount, 'Could not load the account.'),
       ]),
     [track],
@@ -476,6 +488,7 @@ export default function App() {
           onNavigate={goTo}
           onRefresh={refresh}
           refreshing={refreshing}
+          pricesAt={pricesAt}
         />
 
         <main>
@@ -539,7 +552,12 @@ export default function App() {
                 breakouts={candidates.length}
                 loading={firstLoad('status') || firstLoad('candidates')}
               />
-              <AccountPanel account={shownAccount} loading={firstLoad('account')} onUpdate={updateAccount} />
+              <AccountPanel
+                account={shownAccount}
+                loading={firstLoad('account')}
+                onUpdate={updateAccount}
+                editCashRequest={editCashRequest}
+              />
               <OrderTicket
                 holdings={visibleHoldings}
                 candidates={candidates}
@@ -553,6 +571,7 @@ export default function App() {
                 onSell={sellHolding}
                 onSelectTicker={openTicker}
                 onRetry={refresh}
+                onSetCash={() => setEditCashRequest((n) => n + 1)}
               />
               <HoldingsPanel
                 holdings={holdings}
@@ -585,7 +604,7 @@ export default function App() {
         <footer className="mt-10 flex flex-wrap items-center justify-between gap-x-6 gap-y-2 text-xs text-muted-foreground">
           <p>Not investment advice.</p>
           <p className="hidden pointer-fine:flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span><Kbd>r</Kbd> refresh</span>
+            <span><Kbd>r</Kbd> reload</span>
             <span><Kbd>/</Kbd> add a holding</span>
             <span><Kbd>j</Kbd> <Kbd>k</Kbd> step through buys</span>
             <span><Kbd>Esc</Kbd> back</span>

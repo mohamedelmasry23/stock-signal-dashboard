@@ -1,7 +1,8 @@
 import { ArrowDown, ArrowUp, CheckCircle2, TrendingUp } from 'lucide-react'
 import { Fragment, useMemo, useState } from 'react'
 import type { Account, EntryCandidate, Holding } from '../lib/api'
-import { formatAmount, formatMoney, formatPrice } from '../lib/format'
+import { formatAmount, formatMoney, formatPrice, formatSize } from '../lib/format'
+import { exitDistance } from '../lib/holdings'
 import { nextSession, shortDay, weekdayDay } from '../lib/market'
 import { RecordBuyForm, RecordSaleForm } from './TradeForms'
 import { TickerLink } from './TickerLink'
@@ -23,11 +24,6 @@ function cost(c: EntryCandidate): number | null {
   return c.suggested_shares != null ? c.suggested_shares * c.close : null
 }
 
-function headroomPct(h: Holding): number | null {
-  const s = h.signal
-  if (!s?.close || s.donchian_low == null || s.close <= 0) return null
-  return ((s.close - s.donchian_low) / s.close) * 100
-}
 
 function SellLines({
   holdings,
@@ -55,10 +51,12 @@ function SellLines({
     // The quiet day is the common one, and it deserves a sentence of its own
     // rather than the absence of a banner: relief should be stated, not
     // inferred.
+    // Closest in ATRs, the unit the exit is measured against; percentage
+    // only for a holding with no ATR yet.
     const closest = holdings
-      .map((h) => ({ h, pct: headroomPct(h) }))
-      .filter((x): x is { h: Holding; pct: number } => x.pct != null)
-      .sort((a, b) => a.pct - b.pct)[0]
+      .map((h) => ({ h, d: exitDistance(h.signal) }))
+      .filter((x): x is { h: Holding; d: NonNullable<ReturnType<typeof exitDistance>> } => x.d != null)
+      .sort((a, b) => (a.d.atr ?? a.d.pct) - (b.d.atr ?? b.d.pct))[0]
     return (
       <div className="flex items-start gap-2.5 px-5 py-4 text-[13px]">
         <CheckCircle2 size={16} className="text-positive mt-0.5 shrink-0" aria-hidden="true" />
@@ -70,13 +68,17 @@ function SellLines({
             {closest && (
               <>
                 {' '}
-                Closest to its exit:{' '}
+                Closest to its exit level:{' '}
                 <TickerLink
                   ticker={closest.h.ticker}
                   onSelect={onSelectTicker}
                   className="font-mono font-medium text-foreground"
                 />{' '}
-                at <span className="tnum">{closest.pct.toFixed(1)}%</span> above.
+                <span className="tnum">
+                  {closest.d.atr != null
+                    ? `${closest.d.atr.toFixed(1)} ATR (${closest.d.pct.toFixed(1)}%) above it.`
+                    : `${closest.d.pct.toFixed(1)}% above it.`}
+                </span>
               </>
             )}
           </span>
@@ -200,6 +202,7 @@ function StrengthBar({ strength, max }: { strength: number; max: number }) {
 }
 
 function BuyTable({
+  equity,
   candidates,
   held,
   cash,
@@ -213,6 +216,7 @@ function BuyTable({
   busyTicker: string | null
   onAdd: (ticker: string, amount: number | null, paidFromCash: number | null) => Promise<void>
   onSelectTicker: (ticker: string) => void
+  equity: number | null
 }) {
   const [sort, setSort] = useState<SortKey>('strength')
   const [adding, setAdding] = useState<string | null>(null)
@@ -225,9 +229,7 @@ function BuyTable({
   // sorting by ticker mustn't change which rows are flagged.
   const overCash = useMemo(() => {
     const flagged = new Set<string>()
-    // With no cash at all every row would say "over cash"; the footer line
-    // says it once instead.
-    if (cash == null || cash <= 0) return flagged
+    if (cash == null) return flagged
     let running = 0
     for (const c of [...candidates].sort((a, b) => (b.breakout_strength ?? 0) - (a.breakout_strength ?? 0))) {
       if (held.has(c.ticker)) continue
@@ -247,6 +249,14 @@ function BuyTable({
 
   const buyable = candidates.filter((c) => !held.has(c.ticker))
   const total = buyable.reduce((sum, c) => sum + (cost(c) ?? 0), 0)
+  // Where the money runs out, in strength order: drawn as a line across the
+  // table, but only when some rows are fundable and some aren't — with none
+  // fundable, the notice above the table already says so.
+  const cutoffBefore =
+    sort === 'strength' && overCash.size > 0 && overCash.size < buyable.length
+      ? (rows.find((c) => overCash.has(c.ticker))?.ticker ?? null)
+      : null
+  const fundable = buyable.length - overCash.size
 
   return (
     <>
@@ -271,7 +281,8 @@ function BuyTable({
                   <InfoTip label="suggested size" align="end">
                     The amount to buy so that a fall of one stop distance (2 × ATR) costs your risk
                     budget, at the equity shown above. Shares for stocks and ETFs, troy ounces for
-                    gold futures. Arithmetic, not a recommendation.
+                    gold futures. If your broker won't take fractional orders at the open, round
+                    down. Arithmetic, not a recommendation.
                   </InfoTip>
                 </span>
               </th>
@@ -289,6 +300,15 @@ function BuyTable({
               const busy = busyTicker === c.ticker
               return (
                 <Fragment key={c.ticker}>
+                {cutoffBefore === c.ticker && (
+                  <tr aria-hidden="true">
+                    <td colSpan={7} className="px-5 py-1.5 border-b border-dashed border-muted-foreground/50">
+                      <span className="text-xs text-muted-foreground">
+                        Cash runs out here: {formatMoney(cash)} covers the {fundable === 1 ? 'row' : `${fundable} rows`} above
+                      </span>
+                    </td>
+                  </tr>
+                )}
                 <tr className={cn('border-b border-border last:border-b-0 align-middle', adding === c.ticker && 'bg-muted/40 border-b-0')}>
                   <td className="py-2.5 pl-5">
                     <TickerLink
@@ -310,10 +330,10 @@ function BuyTable({
                       </span>
                     </span>
                   </td>
-                  <td className="py-2.5 text-right">{formatAmount(c.suggested_shares, c.ticker)}</td>
-                  <td className={cn('py-2.5 pl-4 text-right', over && 'text-muted-foreground')}>
+                  <td className="py-2.5 text-right">{formatSize(c.suggested_shares, c.ticker)}</td>
+                  <td className={cn('py-2.5 pl-4 text-right', over && !isHeld && 'text-muted-foreground')}>
                     {formatMoney(cost(c))}
-                    {over && !isHeld && <span className="block text-[11px]">over cash</span>}
+                    {over && !isHeld && <span className="sr-only"> (more than your cash covers)</span>}
                   </td>
                   <td className="py-2 pr-5 pl-3 text-right">
                     {isHeld ? (
@@ -370,24 +390,84 @@ function BuyTable({
       </div>
 
       <p className="px-5 py-3 border-t border-border text-xs text-muted-foreground tnum">
-        All {buyable.length} would cost{' '}
-        <span className="font-medium text-foreground">{formatMoney(total)}</span>
-        {cash != null && (
-          <>
-            {' '}
-            against <span className="font-medium text-foreground">{formatMoney(cash)}</span> cash.
-            {cash <= 0 && total > 0
-              ? ' Buying any of them means adding cash or selling something first.'
-              : overCash.size === buyable.length
-                ? ' Cash covers none of them on its own; each is marked.'
-                : overCash.size > 0
-                  ? ` Cash covers the strongest ${buyable.length - overCash.size}; the rest are marked.`
-                  : null}
-          </>
-        )}
+        All {buyable.length} would cost <span className="font-medium text-foreground">{formatMoney(total)}</span>
+        {equity != null && equity > 0 && <>, {Math.round((total / equity) * 100)}% of your {formatMoney(equity)} equity</>}.
       </p>
     </>
   )
+}
+
+/**
+ * The one fact that decides whether any buy is possible tonight, said above
+ * the table at full weight. It used to be a muted footer line under seven
+ * rows that all looked actionable.
+ */
+function CashNotice({
+  account,
+  total,
+  fundable,
+  buyable,
+  onSetCash,
+}: {
+  account: Account
+  total: number
+  fundable: number
+  buyable: number
+  onSetCash: () => void
+}) {
+  // A full-width band like the sell band above, not a box in the card.
+  const box = 'mb-0 flex flex-wrap items-center gap-x-4 gap-y-2 border-y border-border bg-muted/50 px-5 py-3 text-[13px] tnum'
+  const setCash = (
+    <Button variant="secondary" onClick={onSetCash} className="shrink-0">
+      Set cash
+    </Button>
+  )
+  if (account.equity_source === 'default') {
+    return (
+      <div role="status" className={box}>
+        <p className="flex-1 min-w-60">
+          <span className="font-medium">These sizes use a {formatMoney(account.equity)} placeholder.</span>{' '}
+          <span className="text-muted-foreground">
+            Set your cash, or record what you hold, to size against your real account.
+          </span>
+        </p>
+        {setCash}
+      </div>
+    )
+  }
+  if (buyable === 0 || total <= account.cash_balance + 0.005) return null
+  return (
+    <div role="status" className={box}>
+      <p className="flex-1 min-w-60">
+        {fundable === 0 ? (
+          <>
+            <span className="font-medium">{formatMoney(account.cash_balance)} in cash covers none of these.</span>{' '}
+            <span className="text-muted-foreground">Buying one means selling something or adding cash first.</span>
+          </>
+        ) : (
+          <>
+            <span className="font-medium">
+              {formatMoney(account.cash_balance)} in cash covers the strongest {fundable} of {buyable}.
+            </span>{' '}
+            <span className="text-muted-foreground">The dashed line in the table marks where it runs out.</span>
+          </>
+        )}
+      </p>
+      {setCash}
+    </div>
+  )
+}
+
+function fundableCount(candidates: EntryCandidate[], held: Set<string>, cash: number): number {
+  let running = 0
+  let n = 0
+  for (const c of [...candidates].sort((a, b) => (b.breakout_strength ?? 0) - (a.breakout_strength ?? 0))) {
+    if (held.has(c.ticker)) continue
+    running += cost(c) ?? 0
+    if (running > cash + 0.005) break
+    n++
+  }
+  return n
 }
 
 export function OrderTicket({
@@ -403,6 +483,7 @@ export function OrderTicket({
   onSell,
   onSelectTicker,
   onRetry,
+  onSetCash,
 }: {
   holdings: Holding[]
   candidates: EntryCandidate[]
@@ -416,8 +497,12 @@ export function OrderTicket({
   onSell: (ticker: string, price: number | null, toCash: boolean) => void
   onSelectTicker: (ticker: string) => void
   onRetry: () => void
+  /** Opens the account editor with the cash field focused. */
+  onSetCash: () => void
 }) {
   const held = new Set(holdings.map((h) => h.ticker))
+  const buyable = candidates.filter((c) => !held.has(c.ticker))
+  const total = buyable.reduce((sum, c) => sum + (cost(c) ?? 0), 0)
   const openDay = asOf ? weekdayDay(nextSession(asOf)) : null
 
   return (
@@ -462,7 +547,8 @@ export function OrderTicket({
           </h3>
           {!loading && candidates.length > 0 && (
             <p className="text-xs text-muted-foreground">
-              {candidates.length} closed above their 55-day high · ranked by how far, in ATRs
+              {candidates.length} breakout{candidates.length === 1 ? '' : 's'} above the 55-day high,
+              strongest first
             </p>
           )}
         </div>
@@ -481,7 +567,18 @@ export function OrderTicket({
             hint="Nothing in the scan universe closed above its 55-day high. Quiet days are the majority; breakouts cluster."
           />
         ) : (
+          <>
+          {account && (
+            <CashNotice
+              account={account}
+              total={total}
+              buyable={buyable.length}
+              fundable={fundableCount(candidates, held, account.cash_balance)}
+              onSetCash={onSetCash}
+            />
+          )}
           <BuyTable
+            equity={account?.equity ?? null}
             candidates={candidates}
             held={held}
             cash={account?.cash_balance ?? null}
@@ -489,6 +586,7 @@ export function OrderTicket({
             onAdd={onAdd}
             onSelectTicker={onSelectTicker}
           />
+          </>
         )}
       </section>
     </Card>

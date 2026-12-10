@@ -62,7 +62,7 @@ points, a log-scale equity chart, and the survivorship comparison lines
 behind a toggle.
 
 Each panel loads and fails on its own. Explanations live behind (i) buttons
-that work by tap and keyboard. Keys: `r` refresh, `/` add a holding, `j`/`k`
+that work by tap and keyboard. Keys: `r` reload, `/` add a holding, `j`/`k`
 step through buys, `Esc` back.
 
 ## Theming

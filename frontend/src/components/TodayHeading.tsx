@@ -49,11 +49,13 @@ export function TodayHeading({
       ) : (
         <h1 className="text-2xl font-semibold tracking-tight mt-0.5 tnum text-balance">
           {asOf ? `${shortDay(asOf)} close: ` : 'No close computed yet: '}
+          {/* Actions, in the same words as the orders panel below: an exit
+              signal is a sell, a breakout is a buy. */}
           <span className={exits > 0 ? 'text-destructive' : undefined}>
-            {exits === 0 ? 'no exits' : `${exits} exit${exits === 1 ? '' : 's'}`}
+            {exits === 0 ? 'no sells' : `${exits} to sell`}
           </span>
           {', '}
-          {breakouts === 0 ? 'no breakouts' : `${breakouts} breakout${breakouts === 1 ? '' : 's'}`}
+          {breakouts === 0 ? 'no buys' : `${breakouts} to buy`}
         </h1>
       )}
     </div>

@@ -43,3 +43,19 @@ export function isLive(h: PricedHolding): boolean {
 export function isTrading(h: { quote: Quote | null }): boolean {
   return h.quote?.market_state === 'REGULAR'
 }
+
+/**
+ * Distance from the close down to the exit level (the 20-day low), in ATRs
+ * and as a percentage of the close. ATR is the unit the strategy sizes and
+ * ranks in, so it leads everywhere; the percentage is the secondary reading.
+ */
+export function exitDistance(
+  signal: { close: number | null; donchian_low: number | null; atr: number | null } | null,
+): { atr: number | null; pct: number } | null {
+  if (!signal?.close || signal.donchian_low == null || signal.close <= 0) return null
+  const gap = signal.close - signal.donchian_low
+  return {
+    atr: signal.atr && signal.atr > 0 ? gap / signal.atr : null,
+    pct: (gap / signal.close) * 100,
+  }
+}
