@@ -63,12 +63,17 @@ class HoldingSell(BaseModel):
     # Fill price per share (or ounce). Required when crediting cash.
     price: Optional[float] = Field(default=None, gt=0)
     to_cash: bool = True
+    # How much was sold. Omitted means the whole position; less than the
+    # holding records a partial sale and leaves the rest held.
+    amount: Optional[float] = Field(default=None, gt=0)
 
 
 class SaleOut(BaseModel):
     ticker: str
     proceeds: Optional[float] = None
     cash_balance: float
+    # What is still held after a partial sale; None when the position closed.
+    remaining: Optional[float] = None
 
 
 class SignalOut(BaseModel):
@@ -280,6 +285,9 @@ class StatusOut(BaseModel):
     # have: the scan universe plus any holding outside it.
     scanned_last_run: Optional[int] = None
     scan_universe: int = 0
+    # Every entry signal not already held. /api/entry-candidates returns
+    # at most 10 of them; this says how many there were.
+    breakouts_total: int = 0
 
 
 class AccountOut(BaseModel):

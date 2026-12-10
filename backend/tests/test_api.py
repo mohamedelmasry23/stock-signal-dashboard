@@ -367,7 +367,7 @@ def test_a_sale_removes_the_holding_and_credits_the_proceeds(client, db):
     response = client.post("/api/holdings/GLD/sell", json={"price": 104.0})
 
     assert response.status_code == 200
-    assert response.json() == {"ticker": "GLD", "proceeds": 260.0, "cash_balance": 260.0}
+    assert response.json() == {"ticker": "GLD", "proceeds": 260.0, "cash_balance": 260.0, "remaining": None}
     assert client.get("/api/holdings").json() == []
 
 
@@ -414,3 +414,39 @@ def test_universe_lists_scanned_tickers_sorted(client, db):
     db.commit()
 
     assert client.get("/api/universe").json() == ["AAPL", "GC=F", "MSFT"]
+
+
+def test_a_partial_sale_keeps_the_rest_and_credits_only_what_was_sold(client, db):
+    client.post("/api/holdings", json={"ticker": "GLD", "shares": 4})
+
+    body = client.post("/api/holdings/GLD/sell", json={"price": 100.0, "amount": 1.5}).json()
+
+    assert body["proceeds"] == 150.0
+    assert body["remaining"] == 2.5
+    assert client.get("/api/holdings").json()[0]["shares"] == 2.5
+    assert client.get("/api/account").json()["cash_balance"] == 150.0
+
+
+def test_selling_the_whole_amount_explicitly_closes_the_position(client, db):
+    client.post("/api/holdings", json={"ticker": "GLD", "shares": 2})
+    body = client.post("/api/holdings/GLD/sell", json={"price": 10.0, "amount": 2}).json()
+    assert body["remaining"] is None
+    assert client.get("/api/holdings").json() == []
+
+
+def test_selling_more_than_is_held_is_refused(client, db):
+    client.post("/api/holdings", json={"ticker": "GLD", "shares": 2})
+    assert client.post("/api/holdings/GLD/sell", json={"price": 10.0, "amount": 3}).status_code == 400
+    assert client.get("/api/holdings").json()[0]["shares"] == 2
+
+
+def test_status_counts_every_unheld_breakout_not_just_the_top_ten(client, db):
+    from app.models import Holding
+
+    for i in range(12):
+        add_signal(db, f"T{i:02d}", close=110.0, entry=True, donchian_high=100.0)
+    db.add(Holding(ticker="T00"))
+    db.commit()
+
+    assert client.get("/api/status").json()["breakouts_total"] == 11
+    assert len(client.get("/api/entry-candidates").json()) == 10

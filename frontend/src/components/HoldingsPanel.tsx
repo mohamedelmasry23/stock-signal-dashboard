@@ -122,7 +122,9 @@ function QueuedRow({ holding, action, onUndo }: { holding: Holding; action: Queu
           <span className="font-mono font-semibold line-through text-muted-foreground">{holding.ticker}</span>
           <span className="text-muted-foreground">
             {action.kind === 'sell'
-              ? `Sale recorded${action.proceeds != null ? ` · ${formatMoney(action.proceeds, 2)} to cash` : ''}`
+              ? `${action.whole || action.amount == null ? 'Sale' : `Sale of ${formatShares(action.amount)}`} recorded${
+                  action.proceeds != null ? ` · ${formatMoney(action.proceeds, 2)} to cash` : ''
+                }`
               : 'Deleted'}
             {' · sending in a few seconds'}
           </span>
@@ -147,7 +149,7 @@ function HoldingRow({
   holding: Holding
   busy: boolean
   error: string | null
-  onSell: (ticker: string, price: number | null, toCash: boolean) => void
+  onSell: (ticker: string, price: number | null, toCash: boolean, amount: number | null) => void
   onDelete: (ticker: string) => void
   onUpdateShares: (ticker: string, shares: number | null) => void
   onSelectTicker: (ticker: string) => void
@@ -236,10 +238,12 @@ function HoldingRow({
             onClick={() => setSelling((v) => !v)}
             disabled={busy}
             aria-expanded={selling}
-            aria-label={`Record the sale of ${holding.ticker}`}
-            className="px-2"
+            // The visible words lead the name, so voice control can say
+            // what it sees (WCAG 2.5.3).
+            aria-label={`Record sale: ${holding.ticker}`}
+            className="px-2 whitespace-nowrap"
           >
-            Sold
+            Record sale
           </Button>
           <Button
             variant="destructiveGhost"
@@ -262,9 +266,9 @@ function HoldingRow({
               price={holding.quote?.price ?? sig?.close ?? null}
               busy={busy}
               onCancel={() => setSelling(false)}
-              onConfirm={(price, toCash) => {
+              onConfirm={(price, toCash, amount) => {
                 setSelling(false)
-                onSell(holding.ticker, price, toCash)
+                onSell(holding.ticker, price, toCash, amount)
               }}
             />
           </td>
@@ -309,7 +313,7 @@ export function HoldingsPanel({
   /** Scanned tickers, for suggestions and the typo check. */
   universe: string[]
   onAdd: (ticker: string, shares: number | null) => Promise<void>
-  onSell: (ticker: string, price: number | null, toCash: boolean) => void
+  onSell: (ticker: string, price: number | null, toCash: boolean, amount: number | null) => void
   onDelete: (ticker: string) => void
   onUndo: () => void
   onUpdateShares: (ticker: string, shares: number | null) => void

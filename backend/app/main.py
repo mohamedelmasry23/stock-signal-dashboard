@@ -279,22 +279,39 @@ def sell_holding(ticker: str, payload: schemas.HoldingSell, db: Session = Depend
     if not h:
         raise HTTPException(404, f"{ticker} not found in holdings")
 
+    # A partial sale needs a recorded amount to subtract from.
+    sold = payload.amount if payload.amount is not None else h.shares
+    if payload.amount is not None:
+        if h.shares is None:
+            raise HTTPException(
+                400, f"No amount is recorded for {ticker}; record what you hold before a partial sale."
+            )
+        if payload.amount > h.shares + 1e-9:
+            raise HTTPException(400, f"That's more than the {h.shares:g} of {ticker} recorded as held.")
+
     proceeds = None
     settings = get_settings(db)
     if payload.to_cash:
-        if h.shares is None:
+        if sold is None:
             raise HTTPException(
                 400, f"No amount is recorded for {ticker}, so the proceeds can't be worked out."
             )
         if payload.price is None:
             raise HTTPException(400, "A fill price is needed to credit the proceeds to cash.")
-        proceeds = round(h.shares * payload.price, 2)
+        proceeds = round(sold * payload.price, 2)
         settings.cash_balance = round((settings.cash_balance or 0.0) + proceeds, 2)
         settings.updated_at = utcnow()
 
-    db.delete(h)
+    remaining = None
+    if payload.amount is not None and h.shares - payload.amount > 1e-9:
+        remaining = round(h.shares - payload.amount, 8)
+        h.shares = remaining
+    else:
+        db.delete(h)
     db.commit()
-    return schemas.SaleOut(ticker=ticker, proceeds=proceeds, cash_balance=settings.cash_balance)
+    return schemas.SaleOut(
+        ticker=ticker, proceeds=proceeds, cash_balance=settings.cash_balance, remaining=remaining
+    )
 
 
 @app.get("/api/universe", response_model=List[str])
@@ -868,7 +885,13 @@ def status(db: Session = Depends(get_db)):
             .scalar()
         )
     universe = {t for (t,) in db.query(models.Universe.ticker).all()}
-    universe |= {t for (t,) in db.query(models.Holding.ticker).all()}
+    held = {t for (t,) in db.query(models.Holding.ticker).all()}
+    universe |= held
+    breakouts = [
+        t
+        for (t,) in db.query(models.Signal.ticker).filter(models.Signal.entry_signal == True).all()  # noqa: E712
+        if t not in held
+    ]
 
     return schemas.StatusOut(
         demo_mode=DEMO_MODE,
@@ -876,4 +899,5 @@ def status(db: Session = Depends(get_db)):
         signals_as_of=as_of,
         scanned_last_run=scanned,
         scan_universe=len(universe),
+        breakouts_total=len(breakouts),
     )

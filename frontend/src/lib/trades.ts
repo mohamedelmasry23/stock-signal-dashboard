@@ -6,4 +6,8 @@ export interface QueuedAction {
   toCash: boolean
   /** amount x price when the proceeds go to cash, for the toast and equity. */
   proceeds: number | null
+  /** How much is sold; null sells the whole position. */
+  amount: number | null
+  /** Whether that is the whole position, so the row can say which. */
+  whole: boolean
 }

@@ -97,3 +97,15 @@ export function shortDay(iso: string): string {
 export function weekdayDay(iso: string): string {
   return `${WEEKDAYS[new Date(`${iso}T12:00:00Z`).getUTCDay()]} ${shortDay(iso)}`
 }
+
+/** Where a buy form's pre-filled price comes from, and what to enter
+ *  instead — before the open it's a placeholder for the coming fill, after
+ *  it the fill has happened and only the real price will do. */
+export function buyPriceHint(asOf: string | null, now = new Date()): string {
+  if (!asOf) return 'Pre-filled with the last close; enter what you actually paid.'
+  const session = nextSession(asOf)
+  const day = weekdayDay(session).split(' ')[0]
+  return openHasPassed(session, now)
+    ? `Pre-filled with the ${shortDay(asOf)} close; enter what you paid at ${day}'s open.`
+    : `Pre-filled with the ${shortDay(asOf)} close; the fill is ${day}'s open, so correct it once you know.`
+}

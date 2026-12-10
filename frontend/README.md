@@ -41,14 +41,16 @@ Three hash routes: `#/` (Today), `#/research`, `#/ticker/<SYMBOL>`.
 - **Heading** — the verdict for the close ("Dec 9 close: no exits, 7
   breakouts"), with the greeting as a quiet line above it.
 - **Account** — one line: equity, cash, risk per position. Edit opens the
-  inputs; bad values say why, saves show a tick.
+  inputs; changes save on Enter or Save (never on blur), a risk above 5% asks
+  twice, and each save can be undone for a few seconds.
 - **Orders for the next open** — sells (amount, value, the close vs. the exit
   level), or an explicit "No sells" line; then buys as a sortable table with
   size, unit and cost, checked against cash.
 - **Recording trades moves cash.** "Record buy" pre-fills the suggested amount
   and the last close, and pays from cash when cash covers it (one request,
   `paid_from_cash`). "Record sale" credits amount × fill price to cash
-  (`POST /api/holdings/{ticker}/sell`). The trash icon is only for deleting a
+  (`POST /api/holdings/{ticker}/sell`); selling less than the whole position
+  keeps the rest held. The trash icon is only for deleting a
   holding recorded by mistake. Sales and deletes wait 10 seconds with Undo
   (paused while hovered) before they're sent; re-adding the ticker in that
   window cancels them.

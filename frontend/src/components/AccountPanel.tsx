@@ -1,4 +1,4 @@
-import { Check, Pencil } from 'lucide-react'
+import { Pencil } from 'lucide-react'
 import { useEffect, useId, useRef, useState } from 'react'
 import type { Account, AccountPatch, EquitySource } from '../lib/api'
 import { formatMoney } from '../lib/format'
@@ -46,7 +46,11 @@ export function AccountPanel({
   const [overrideDraft, setOverrideDraft] = useState('')
   const [saving, setSaving] = useState(false)
   const [errors, setErrors] = useState<Partial<Record<Field, string>>>({})
-  const [saved, setSaved] = useState<Field | null>(null)
+  // A risk this far from the backtest's 1% is far more often a typo ("10"
+  // for 1.0) than a decision, so it takes a second Save to keep.
+  const [riskWarned, setRiskWarned] = useState<number | null>(null)
+  // The values a save replaced, so it can be taken back.
+  const [undo, setUndo] = useState<{ patch: AccountPatch; label: string } | null>(null)
   const formId = useId()
   const section = useRef<HTMLElement>(null)
 
@@ -69,70 +73,123 @@ export function AccountPanel({
     input?.select()
   }, [editing, editCashRequest, formId])
 
+  const serverDrafts = (a: Account | null): Record<Field, string> => ({
+    cash: a?.cash_balance ? String(a.cash_balance) : '',
+    risk: a ? String(+(a.risk_fraction * 100).toFixed(4)) : '',
+    override: a?.equity_override != null ? String(a.equity_override) : '',
+  })
+
   // Re-sync drafts whenever the server figure changes, so an edit made
   // elsewhere doesn't leave stale text in the inputs.
   useEffect(() => {
     if (!account) return
-    setCashDraft(account.cash_balance ? String(account.cash_balance) : '')
-    setRiskDraft(String(+(account.risk_fraction * 100).toFixed(4)))
-    setOverrideDraft(account.equity_override != null ? String(account.equity_override) : '')
+    const d = serverDrafts(account)
+    setCashDraft(d.cash)
+    setRiskDraft(d.risk)
+    setOverrideDraft(d.override)
   }, [account])
 
   useEffect(() => {
-    if (!saved) return
-    const t = window.setTimeout(() => setSaved(null), 2500)
+    if (!undo) return
+    const t = window.setTimeout(() => setUndo(null), 10_000)
     return () => window.clearTimeout(t)
-  }, [saved])
+  }, [undo])
 
-  async function save(field: Field, patch: AccountPatch) {
+  const drafts: Record<Field, string> = { cash: cashDraft, risk: riskDraft, override: overrideDraft }
+  const current = serverDrafts(account)
+  const dirty = (f: Field) => drafts[f].trim() !== current[f]
+  const anyDirty = dirty('cash') || dirty('risk') || dirty('override')
+
+  function revert() {
+    setCashDraft(current.cash)
+    setRiskDraft(current.risk)
+    setOverrideDraft(current.override)
+    setErrors({})
+    setRiskWarned(null)
+  }
+
+  /**
+   * Saves only on Enter or Save — never on blur, where tabbing past a
+   * half-typed figure used to re-size every order on the page.
+   */
+  async function saveAll() {
+    if (!account || !anyDirty) return
+    const next: Partial<Record<Field, string>> = {}
+    const patch: AccountPatch = {}
+    const previous: AccountPatch = {}
+
+    if (dirty('cash')) {
+      const raw = cashDraft.trim().replace(/[$,]/g, '')
+      const v = raw === '' ? 0 : Number(raw)
+      if (Number.isNaN(v)) next.cash = 'Enter a dollar amount, like 2500.'
+      else if (v < 0) next.cash = "Cash can't be negative."
+      else {
+        patch.cash_balance = v
+        previous.cash_balance = account.cash_balance
+      }
+    }
+    if (dirty('risk')) {
+      const pct = Number(riskDraft.trim().replace('%', ''))
+      if (Number.isNaN(pct) || pct <= 0 || pct > 100) next.risk = 'Risk must be more than 0% and at most 100%.'
+      else if (pct > 5 && riskWarned !== pct) {
+        setRiskWarned(pct)
+        next.risk = `${pct}% per position is ${Math.round(pct)} times the backtest's 1%. Press Save again to keep it.`
+      } else {
+        patch.risk_fraction = pct / 100
+        previous.risk_fraction = account.risk_fraction
+      }
+    }
+    if (dirty('override')) {
+      const raw = overrideDraft.trim().replace(/[$,]/g, '')
+      if (raw === '') {
+        // Empty clears the override: an explicit null is the only way
+        // back to the derived figure.
+        patch.equity_override = null
+        previous.equity_override = account.equity_override
+      } else {
+        const v = Number(raw)
+        if (Number.isNaN(v) || v <= 0) next.override = 'Enter a positive dollar amount, or leave it empty.'
+        else {
+          patch.equity_override = v
+          previous.equity_override = account.equity_override
+        }
+      }
+    }
+
+    setErrors(next)
+    if (Object.keys(next).length > 0 || Object.keys(patch).length === 0) return
+
     setSaving(true)
-    setErrors((e) => ({ ...e, [field]: undefined }))
     try {
       await onUpdate(patch)
-      setSaved(field)
+      setRiskWarned(null)
+      const label = [
+        patch.cash_balance !== undefined && 'cash',
+        patch.risk_fraction !== undefined && 'risk',
+        patch.equity_override !== undefined && 'equity override',
+      ]
+        .filter(Boolean)
+        .join(', ')
+      setUndo({ patch: previous, label })
     } catch (e) {
-      setErrors((prev) => ({ ...prev, [field]: e instanceof Error ? e.message : 'Could not save.' }))
+      setErrors({ cash: e instanceof Error ? e.message : 'Could not save.' })
     } finally {
       setSaving(false)
     }
   }
 
-  function fail(field: Field, message: string) {
-    setErrors((e) => ({ ...e, [field]: message }))
-  }
-
-  function commitCash() {
-    const raw = cashDraft.trim().replace(/[$,]/g, '')
-    const v = raw === '' ? 0 : Number(raw)
-    if (Number.isNaN(v)) return fail('cash', 'Enter a dollar amount, like 2500.')
-    if (v < 0) return fail('cash', "Cash can't be negative.")
-    setErrors((e) => ({ ...e, cash: undefined }))
-    if (v !== account?.cash_balance) void save('cash', { cash_balance: v })
-  }
-
-  function commitRisk() {
-    const pct = Number(riskDraft.trim().replace('%', ''))
-    if (Number.isNaN(pct) || pct <= 0 || pct > 100) {
-      return fail('risk', 'Risk must be more than 0% and at most 100%.')
+  async function takeBack() {
+    if (!undo) return
+    const { patch } = undo
+    setUndo(null)
+    setSaving(true)
+    try {
+      await onUpdate(patch)
+    } catch (e) {
+      setErrors({ cash: e instanceof Error ? e.message : 'Could not undo.' })
+    } finally {
+      setSaving(false)
     }
-    setErrors((e) => ({ ...e, risk: undefined }))
-    const frac = pct / 100
-    if (Math.abs(frac - (account?.risk_fraction ?? 0)) > 1e-9) void save('risk', { risk_fraction: frac })
-  }
-
-  function commitOverride() {
-    const raw = overrideDraft.trim().replace(/[$,]/g, '')
-    // Empty clears the override — sent as an explicit null, which is the
-    // only way to return equity to the derived figure.
-    if (raw === '') {
-      setErrors((e) => ({ ...e, override: undefined }))
-      if (account?.equity_override != null) void save('override', { equity_override: null })
-      return
-    }
-    const v = Number(raw)
-    if (Number.isNaN(v) || v <= 0) return fail('override', 'Enter a positive dollar amount, or leave it empty.')
-    setErrors((e) => ({ ...e, override: undefined }))
-    if (v !== account?.equity_override) void save('override', { equity_override: v })
   }
 
   if (loading && !account) {
@@ -145,7 +202,6 @@ export function AccountPanel({
     label: string,
     value: string,
     set: (v: string) => void,
-    commit: () => void,
     extra: { placeholder?: string; width: string; hint?: string },
   ) => {
     const errorId = `${formId}-${name}-error`
@@ -156,22 +212,33 @@ export function AccountPanel({
           <Input
             id={`${formId}-${name}`}
             value={value}
-            onChange={(e) => set(e.target.value)}
-            onBlur={commit}
-            onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+            onChange={(e) => {
+              set(e.target.value)
+              setErrors((prev) => ({ ...prev, [name]: undefined }))
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') void saveAll()
+              if (e.key === 'Escape') {
+                e.stopPropagation()
+                revert()
+              }
+            }}
             disabled={saving}
             inputMode="decimal"
             placeholder={extra.placeholder}
-            aria-invalid={errors[name] ? true : undefined}
+            // A question (the risk check) isn't an invalid value.
+            aria-invalid={errors[name] && !(name === 'risk' && riskWarned != null) ? true : undefined}
             aria-describedby={errors[name] ? errorId : undefined}
             className={cn(extra.width, 'tnum')}
           />
-          <span aria-live="polite" className="inline-flex w-4">
-            {saved === name && <Check size={14} className="text-positive" aria-label="Saved" />}
-          </span>
         </label>
         {errors[name] ? (
-          <span id={errorId} role="alert" className="text-xs text-destructive">
+          <span
+            id={errorId}
+            role="alert"
+            // The risk check is a question, not a failure.
+            className={cn('text-xs', name === 'risk' && riskWarned != null ? 'text-foreground' : 'text-destructive')}
+          >
             {errors[name]}
           </span>
         ) : extra.hint ? (
@@ -214,15 +281,28 @@ export function AccountPanel({
             amount and {account.unvalued_holdings === 1 ? "isn't" : "aren't"} counted
           </span>
         )}
+        {undo && (
+          <span role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
+            Saved {undo.label}.
+            <Button variant="ghost" onClick={() => void takeBack()} disabled={saving} className="px-2">
+              Undo
+            </Button>
+          </span>
+        )}
         <Button
           variant="ghost"
-          onClick={() => setEditing((e) => !e)}
+          onClick={() => {
+            // Closing with unsaved edits discards them rather than leaving
+            // invisible drafts behind.
+            if (editing && anyDirty) revert()
+            setEditing((e) => !e)
+          }}
           aria-expanded={editing}
           aria-controls={formId}
           className="ml-auto px-2"
         >
           <Pencil size={12} aria-hidden="true" />
-          {editing ? 'Done' : 'Edit'}
+          {!editing ? 'Edit' : anyDirty ? 'Cancel' : 'Done'}
         </Button>
       </div>
 
@@ -231,13 +311,21 @@ export function AccountPanel({
           id={formId}
           className="flex flex-wrap items-start gap-x-6 gap-y-3 mt-3 pt-3 border-t border-border"
         >
-          {field('cash', 'Cash', cashDraft, setCashDraft, commitCash, { placeholder: '0', width: 'w-28' })}
-          {field('risk', 'Risk % per position', riskDraft, setRiskDraft, commitRisk, { width: 'w-20' })}
-          {field('override', 'Equity override', overrideDraft, setOverrideDraft, commitOverride, {
+          {field('cash', 'Cash', cashDraft, setCashDraft, { placeholder: '0', width: 'w-28' })}
+          {field('risk', 'Risk % per position', riskDraft, setRiskDraft, { width: 'w-20' })}
+          {field('override', 'Equity override', overrideDraft, setOverrideDraft, {
             placeholder: 'from holdings',
             width: 'w-32',
             hint: 'Leave empty to use holdings + cash.',
           })}
+          {anyDirty && (
+            <div className="flex items-center gap-2 self-start">
+              <Button onClick={() => void saveAll()} disabled={saving}>
+                Save
+              </Button>
+              <span className="text-xs text-muted-foreground">Enter saves · Esc reverts</span>
+            </div>
+          )}
         </div>
       )}
     </section>

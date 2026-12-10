@@ -32,6 +32,7 @@ export function RecordBuyForm({
   suggested,
   price,
   cash,
+  priceHint,
   busy,
   onSave,
   onCancel,
@@ -39,9 +40,12 @@ export function RecordBuyForm({
 }: {
   ticker: string
   suggested: number | null
-  /** Last close: a placeholder for the fill, which is tomorrow's open. */
+  /** Last close: a placeholder for the fill, which is the next open. */
   price: number | null
   cash: number | null
+  /** Says where the pre-filled price came from and what to enter instead;
+   *  depends on whether the open it was meant for has happened yet. */
+  priceHint: string
   busy: boolean
   onSave: (amount: number | null, paidFromCash: number | null) => void
   onCancel: () => void
@@ -76,7 +80,7 @@ export function RecordBuyForm({
 
   return (
     <form
-      aria-label={`Record a buy of ${ticker}`}
+      aria-label={`Record buy: ${ticker}`}
       onSubmit={(e) => {
         e.preventDefault()
         submit()
@@ -153,8 +157,7 @@ export function RecordBuyForm({
         </Button>
       </div>
       <p id={`${id}-price-hint`} className="basis-full text-muted-foreground">
-        Pre-filled with the last close; the real fill is tomorrow's open, so correct it once you
-        know.
+        {priceHint}
       </p>
       {error && (
         <p role="alert" className="basis-full text-destructive">
@@ -183,31 +186,43 @@ export function RecordSaleForm({
   /** Live price if there is one, else the last close. */
   price: number | null
   busy: boolean
-  onConfirm: (price: number | null, toCash: boolean) => void
+  /** `amount` is null when the whole position was sold. */
+  onConfirm: (price: number | null, toCash: boolean, amount: number | null) => void
   onCancel: () => void
   className?: string
 }) {
   const [priceDraft, setPriceDraft] = useState(price == null ? '' : decimals(price))
+  // Defaults to the whole position; less records a partial sale.
+  const [amountDraft, setAmountDraft] = useState(amount == null ? '' : String(amount))
   const [toCash, setToCash] = useState(amount != null)
   const [error, setError] = useState<string | null>(null)
   const first = useRef<HTMLInputElement>(null)
+  const unit = unitFor(ticker)
 
   useEffect(() => {
     first.current?.select()
   }, [])
 
   const fill = parsePositive(priceDraft)
-  const proceeds = amount != null && typeof fill === 'number' ? amount * fill : null
+  const sold = amount == null ? null : parsePositive(amountDraft)
+  const proceeds = typeof sold === 'number' && typeof fill === 'number' ? sold * fill : null
+  const partial = amount != null && typeof sold === 'number' && sold < amount - 1e-9
 
   function submit() {
     if (fill === 'invalid' || fill === 0) return setError('Enter the price you sold at, above 0.')
+    if (amount != null && (sold === 'invalid' || sold == null || sold === 0)) {
+      return setError('Enter how much you sold, more than 0.')
+    }
+    if (amount != null && typeof sold === 'number' && sold > amount + 1e-9) {
+      return setError(`That's more than the ${formatAmount(amount, ticker)} recorded as held.`)
+    }
     if (toCash && fill == null) return setError('Enter the sale price to add the proceeds to cash.')
-    onConfirm(typeof fill === 'number' ? fill : null, toCash)
+    onConfirm(typeof fill === 'number' ? fill : null, toCash, partial ? (sold as number) : null)
   }
 
   return (
     <form
-      aria-label={`Record the sale of ${ticker}`}
+      aria-label={`Record sale: ${ticker}`}
       onSubmit={(e) => {
         e.preventDefault()
         submit()
@@ -220,12 +235,30 @@ export function RecordSaleForm({
       }}
       className={cn('flex flex-wrap items-end gap-x-4 gap-y-3 text-xs', className)}
     >
-      <span className="flex flex-col gap-1">
-        <span className="text-muted-foreground">Sold</span>
-        <span className="h-8 pointer-coarse:h-11 inline-flex items-center text-[13px] font-medium tnum">
-          {amount == null ? 'amount not recorded' : formatAmount(amount, ticker)}
+      {amount == null ? (
+        <span className="flex flex-col gap-1">
+          <span className="text-muted-foreground">Sold</span>
+          <span className="h-8 pointer-coarse:h-11 inline-flex items-center text-[13px] font-medium tnum">
+            the whole position (amount not recorded)
+          </span>
         </span>
-      </span>
+      ) : (
+        <label className="flex flex-col gap-1">
+          <span className="text-muted-foreground">
+            Sold{unit ? ` (${unit === 'oz' ? 'troy oz' : 'shares'})` : ''}, of {formatAmount(amount, ticker)}
+          </span>
+          <Input
+            value={amountDraft}
+            onChange={(e) => {
+              setAmountDraft(e.target.value)
+              setError(null)
+            }}
+            inputMode="decimal"
+            aria-invalid={sold === 'invalid' ? true : undefined}
+            className="w-28 text-right tnum"
+          />
+        </label>
+      )}
       <label className="flex flex-col gap-1">
         <span className="text-muted-foreground">At</span>
         <Input

@@ -3,7 +3,8 @@ import { Fragment, useMemo, useState } from 'react'
 import type { Account, EntryCandidate, Holding } from '../lib/api'
 import { formatAmount, formatMoney, formatPrice, formatSize } from '../lib/format'
 import { exitDistance } from '../lib/holdings'
-import { nextSession, openHasPassed, shortDay, weekdayDay } from '../lib/market'
+import { cost, fundableCount } from '../lib/orders'
+import { buyPriceHint, nextSession, openHasPassed, shortDay, weekdayDay } from '../lib/market'
 import { RecordBuyForm, RecordSaleForm } from './TradeForms'
 import { TickerLink } from './TickerLink'
 import { Badge, Button, Card, CardHeader, EmptyState, InfoTip, PanelError, Skeleton, cn } from './ui'
@@ -24,20 +25,20 @@ type SortDir = 'asc' | 'desc'
 /** The direction a column sorts in on its first click. */
 const FIRST_DIR: Record<SortKey, SortDir> = { ticker: 'asc', strength: 'desc', cost: 'desc' }
 
-function cost(c: EntryCandidate): number | null {
-  return c.suggested_shares != null ? c.suggested_shares * c.close : null
-}
 
 
 function SellLines({
   holdings,
   busyTicker,
+  passed,
   onSell,
   onSelectTicker,
 }: {
   holdings: Holding[]
+  /** The open these exits were for has happened. */
+  passed: boolean
   busyTicker: string | null
-  onSell: (ticker: string, price: number | null, toCash: boolean) => void
+  onSell: (ticker: string, price: number | null, toCash: boolean, amount: number | null) => void
   onSelectTicker: (ticker: string) => void
 }) {
   const [selling, setSelling] = useState<string | null>(null)
@@ -96,7 +97,8 @@ function SellLines({
     // which trains a screen-reader user to tune it out.
     <div role="status" className="bg-destructive/[0.06] border-b border-destructive/25">
       <p className="px-5 pt-4 text-[13px] font-medium text-destructive">
-        Sell {exits.length} position{exits.length === 1 ? '' : 's'} at the open
+        Sell {exits.length} position{exits.length === 1 ? '' : 's'}
+        {passed ? '' : ' at the open'}
       </p>
       <ul className="px-5 pb-4 pt-2 space-y-2">
         {exits.map((h) => {
@@ -136,9 +138,9 @@ function SellLines({
                   price={h.quote?.price ?? s.close}
                   busy={busyTicker === h.ticker}
                   onCancel={() => setSelling(null)}
-                  onConfirm={(price, toCash) => {
+                  onConfirm={(price, toCash, amount) => {
                     setSelling(null)
-                    onSell(h.ticker, price, toCash)
+                    onSell(h.ticker, price, toCash, amount)
                   }}
                   className="basis-full mt-1 rounded-md bg-card/70 px-3 py-3"
                 />
@@ -158,6 +160,7 @@ function SortHeader({
   dir,
   onSort,
   className,
+  info,
 }: {
   label: string
   sortKey: SortKey
@@ -165,6 +168,8 @@ function SortHeader({
   dir: SortDir
   onSort: (key: SortKey) => void
   className?: string
+  /** An explanation behind an (i) beside the header. */
+  info?: React.ReactNode
 }) {
   const active = sort === sortKey
   return (
@@ -190,6 +195,11 @@ function SortHeader({
             <ArrowDown size={11} aria-hidden="true" />
           ))}
       </button>
+      {info && (
+        <span className="ml-1 inline-flex align-middle">
+          <InfoTip label={label.toLowerCase()}>{info}</InfoTip>
+        </span>
+      )}
     </th>
   )
 }
@@ -210,6 +220,7 @@ function StrengthBar({ strength, max }: { strength: number; max: number }) {
 }
 
 function BuyTable({
+  priceHint,
   equity,
   candidates,
   held,
@@ -225,6 +236,7 @@ function BuyTable({
   onAdd: (ticker: string, amount: number | null, paidFromCash: number | null) => Promise<void>
   onSelectTicker: (ticker: string) => void
   equity: number | null
+  priceHint: string
 }) {
   const [sort, setSortKey] = useState<SortKey>('strength')
   const [dir, setDir] = useState<SortDir>('desc')
@@ -292,7 +304,20 @@ function BuyTable({
               <th scope="col" className="py-2 font-normal text-right hidden md:table-cell">
                 55-day high
               </th>
-              <SortHeader label="Strength" sortKey="strength" sort={sort} dir={dir} onSort={setSort} className="text-left pl-4" />
+              <SortHeader
+                label="Strength"
+                sortKey="strength"
+                sort={sort}
+                dir={dir}
+                onSort={setSort}
+                className="text-left pl-4"
+                info={
+                  <>
+                    How far the close cleared its 55-day high, in ATRs (one day's typical move for
+                    that ticker). A bigger number is a cleaner break; the list is ranked by it.
+                  </>
+                }
+              />
               <th scope="col" className="py-2 font-normal text-right">
                 <span className="inline-flex items-center gap-1">
                   Size
@@ -364,7 +389,7 @@ function BuyTable({
                           setAdding(c.ticker)
                         }}
                         disabled={busy}
-                        aria-label={`Record a buy of ${c.ticker}`}
+                        aria-label={`Record buy: ${c.ticker}`}
                         className="whitespace-nowrap"
                       >
                         Record buy
@@ -381,6 +406,7 @@ function BuyTable({
                         suggested={c.suggested_shares}
                         price={c.close}
                         cash={cash}
+                        priceHint={priceHint}
                         busy={busy}
                         onCancel={() => setAdding(null)}
                         onSave={(amount, paid) => {
@@ -476,18 +502,6 @@ function CashNotice({
   )
 }
 
-function fundableCount(candidates: EntryCandidate[], held: Set<string>, cash: number): number {
-  let running = 0
-  let n = 0
-  for (const c of [...candidates].sort((a, b) => (b.breakout_strength ?? 0) - (a.breakout_strength ?? 0))) {
-    if (held.has(c.ticker)) continue
-    running += cost(c) ?? 0
-    if (running > cash + 0.005) break
-    n++
-  }
-  return n
-}
-
 export function OrderTicket({
   holdings,
   candidates,
@@ -502,6 +516,7 @@ export function OrderTicket({
   onSelectTicker,
   onRetry,
   onSetCash,
+  breakoutsTotal,
 }: {
   holdings: Holding[]
   candidates: EntryCandidate[]
@@ -512,11 +527,13 @@ export function OrderTicket({
   candidatesError: string | null
   busyTicker: string | null
   onAdd: (ticker: string, amount: number | null, paidFromCash: number | null) => Promise<void>
-  onSell: (ticker: string, price: number | null, toCash: boolean) => void
+  onSell: (ticker: string, price: number | null, toCash: boolean, amount: number | null) => void
   onSelectTicker: (ticker: string) => void
   onRetry: () => void
   /** Opens the account editor with the cash field focused. */
   onSetCash: () => void
+  /** All unheld breakouts; the list shows at most 10 of them. */
+  breakoutsTotal: number | null
 }) {
   const held = new Set(holdings.map((h) => h.ticker))
   const buyable = candidates.filter((c) => !held.has(c.ticker))
@@ -566,7 +583,7 @@ export function OrderTicket({
         ) : holdingsError ? (
           <PanelError message={holdingsError} onRetry={onRetry} />
         ) : (
-          <SellLines holdings={holdings} busyTicker={busyTicker} onSell={onSell} onSelectTicker={onSelectTicker} />
+          <SellLines holdings={holdings} busyTicker={busyTicker} passed={passed} onSell={onSell} onSelectTicker={onSelectTicker} />
         )}
       </section>
 
@@ -577,8 +594,11 @@ export function OrderTicket({
           </h3>
           {!loading && candidates.length > 0 && (
             <p className="text-xs text-muted-foreground">
-              {candidates.length} breakout{candidates.length === 1 ? '' : 's'} above the 55-day high,
-              strongest first
+              {/* The list is capped at 10; on a cluster day say so instead of
+                  presenting the top ten as the whole set. */}
+              {breakoutsTotal != null && breakoutsTotal > candidates.length
+                ? `The ${candidates.length} strongest of ${breakoutsTotal} breakouts above the 55-day high`
+                : `${candidates.length} breakout${candidates.length === 1 ? '' : 's'} above the 55-day high, strongest first`}
             </p>
           )}
         </div>
@@ -608,6 +628,7 @@ export function OrderTicket({
             />
           )}
           <BuyTable
+            priceHint={buyPriceHint(asOf)}
             equity={account?.equity ?? null}
             candidates={candidates}
             held={held}

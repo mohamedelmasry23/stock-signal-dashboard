@@ -2,6 +2,7 @@ import { AlertCircle, AlertTriangle, ArrowLeft, Plus, Trash2, TrendingUp } from 
 import { useState } from 'react'
 import { CHART_RANGES, type ChartRange, type TickerDetail as TickerDetailData } from '../lib/api'
 import { formatPrice } from '../lib/format'
+import { buyPriceHint, shortDay } from '../lib/market'
 import { dayChangePct, isLive } from '../lib/holdings'
 import { RecordBuyForm, RecordSaleForm } from './TradeForms'
 import { DayChange } from './DayChange'
@@ -67,7 +68,7 @@ export function TickerDetail({
   /** This ticker's sale or deletion is waiting out its undo window. */
   queued: boolean
   onAdd: (ticker: string, amount: number | null, paidFromCash: number | null) => Promise<void>
-  onSell: (ticker: string, price: number | null, toCash: boolean) => void
+  onSell: (ticker: string, price: number | null, toCash: boolean, amount: number | null) => void
   onDelete: (ticker: string) => void
   onUndo: () => void
   busy: boolean
@@ -145,6 +146,18 @@ export function TickerDetail({
   const priced = { quote: detail.quote, signal: { close: s.close, prev_close: s.prev_close } }
   const price = detail.quote?.price ?? s.close
   const openNow = detail.quote?.market_state === 'REGULAR'
+  const signalDay = s.as_of_date ? shortDay(s.as_of_date) : null
+  // Live context, never a signal: say when the price has crossed back over
+  // the level the close's signal was about.
+  const live = openNow ? detail.quote?.price ?? null : null
+  const liveNote =
+    live == null
+      ? null
+      : s.entry_signal && s.donchian_high != null && live < s.donchian_high
+        ? 'Now back below its 55-day high (live, not a signal)'
+        : s.exit_signal && s.donchian_low != null && live > s.donchian_low
+          ? 'Now back above its exit level (live, not a signal)'
+          : null
 
   return (
     <>
@@ -155,16 +168,19 @@ export function TickerDetail({
           <div className="flex items-center gap-2 flex-wrap">
             <h1 className="font-mono text-2xl font-semibold tracking-tight">{detail.ticker}</h1>
             {s.asset_class && <Badge tone="outline">{s.asset_class}</Badge>}
+            {/* Each signal names the close it came from: next to a live
+                price that has since moved, an undated badge reads as a
+                contradiction. */}
             {s.exit_signal && (
               <Badge tone="destructive">
                 <AlertTriangle size={10} aria-hidden="true" />
-                Exit
+                Exit{signalDay ? ` · ${signalDay} close` : ''}
               </Badge>
             )}
             {s.entry_signal && (
               <Badge tone="entry">
                 <TrendingUp size={10} aria-hidden="true" />
-                Breakout
+                Breakout{signalDay ? ` · ${signalDay} close` : ''}
               </Badge>
             )}
           </div>
@@ -177,6 +193,7 @@ export function TickerDetail({
             <p className="text-xs mt-0.5">
               <DayChange pct={dayChangePct(priced)} live={isLive(priced)} />
             </p>
+            {liveNote && <p className="text-xs text-muted-foreground mt-0.5">{liveNote}</p>}
           </div>
           {detail.quote && <LiveBadge live={openNow} />}
           {detail.held && queued ? (
@@ -222,9 +239,9 @@ export function TickerDetail({
               price={price}
               busy={busy}
               onCancel={() => setSelling(false)}
-              onConfirm={(p, toCash) => {
+              onConfirm={(p, toCash, amount) => {
                 setSelling(false)
-                onSell(detail.ticker, p, toCash)
+                onSell(detail.ticker, p, toCash, amount)
               }}
             />
           </div>
@@ -237,6 +254,7 @@ export function TickerDetail({
               suggested={s.suggested_shares}
               price={s.close}
               cash={cash}
+              priceHint={buyPriceHint(s.as_of_date)}
               busy={busy}
               onCancel={() => setAdding(false)}
               onSave={(amount, paid) => {

@@ -63,6 +63,8 @@ export interface Status {
   scanned_last_run: number | null
   /** Scan universe plus holdings outside it — what the run should reach. */
   scan_universe: number
+  /** Every unheld entry signal; entry-candidates returns at most 10. */
+  breakouts_total: number
 }
 
 export type EquitySource = 'override' | 'derived' | 'default'
@@ -238,6 +240,8 @@ export interface SaleOut {
   /** amount x fill price credited to cash; null when the sale skipped cash. */
   proceeds: number | null
   cash_balance: number
+  /** Still held after a partial sale; null when the position closed. */
+  remaining: number | null
 }
 
 export interface AccountPatch {
@@ -330,10 +334,11 @@ export const api = {
 
   /** Records a sale: removes the holding and, with `toCash`, credits
    *  amount x price to cash in one transaction. */
-  sellHolding: (ticker: string, price: number | null, toCash: boolean) =>
+  /** `amount` below the holding records a partial sale; null sells it all. */
+  sellHolding: (ticker: string, price: number | null, toCash: boolean, amount: number | null = null) =>
     request<SaleOut>(`/holdings/${encodeURIComponent(ticker)}/sell`, {
       method: 'POST',
-      body: JSON.stringify({ price, to_cash: toCash }),
+      body: JSON.stringify({ price, to_cash: toCash, ...(amount != null ? { amount } : {}) }),
     }),
 
   updateShares: (ticker: string, shares: number | null) =>

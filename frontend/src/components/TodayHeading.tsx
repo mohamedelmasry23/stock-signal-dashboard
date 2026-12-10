@@ -1,6 +1,6 @@
 import { greetingText, useGreeting } from '../hooks/useGreeting'
 import type { Status } from '../lib/api'
-import { shortDay } from '../lib/market'
+import { nextSession, openHasPassed, shortDay, weekdayDay } from '../lib/market'
 import { Skeleton } from './ui'
 
 // Who the greeting addresses. Comes from VITE_USER_NAME (set it in
@@ -17,11 +17,18 @@ export function TodayHeading({
   status,
   exits,
   breakouts,
+  fundable,
+  shown,
   loading,
 }: {
   status: Status | null
   exits: number
+  /** Every unheld breakout from the close, not only the ones listed. */
   breakouts: number
+  /** Buys cash covers, strongest first; null when equity is a placeholder. */
+  fundable: number | null
+  /** How many breakouts the orders panel lists (at most 10). */
+  shown: number
   loading: boolean
 }) {
   const timeOfDay = useGreeting()
@@ -41,6 +48,24 @@ export function TodayHeading({
   const greeting = named ? `${stem}, ${USER_NAME}${trailing}` : base
 
   const asOf = status?.signals_as_of ?? null
+  const session = asOf ? nextSession(asOf) : null
+  // Once that open has happened, the close's breakouts are no longer
+  // orders still ahead, so the headline stops calling them "to buy".
+  const passed = session != null && openHasPassed(session)
+  const s = breakouts === 1 ? '' : 's'
+
+  // "To buy" only when it's literally true: the open is still ahead and
+  // cash covers every listed buy. Otherwise state the count and the limit.
+  let buys: string
+  let note: string | null = null
+  if (breakouts === 0) buys = 'no buys'
+  else if (passed) {
+    buys = `${breakouts} breakout${s}`
+    note = `${weekdayDay(session!).split(' ')[0]}'s open has passed`
+  } else if (fundable == null) buys = `${breakouts} breakout${s}`
+  else if (fundable >= shown && breakouts <= shown) buys = `${breakouts} to buy`
+  else if (fundable === 0) buys = `${breakouts} breakout${s}, cash covers none`
+  else buys = `${breakouts} breakout${s}, cash covers ${fundable}`
 
   return (
     <div className="mb-6">
@@ -56,7 +81,8 @@ export function TodayHeading({
             {exits === 0 ? 'no sells' : `${exits} to sell`}
           </span>
           {', '}
-          {breakouts === 0 ? 'no buys' : `${breakouts} to buy`}
+          {buys}
+          {note && <span className="text-muted-foreground font-normal"> · {note}</span>}
         </h1>
       )}
     </div>

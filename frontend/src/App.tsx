@@ -9,7 +9,8 @@ import { OrderTicket } from './components/OrderTicket'
 import { TickerDetail } from './components/TickerDetail'
 import { TodayHeading } from './components/TodayHeading'
 import { Button } from './components/ui'
-import { formatMoney } from './lib/format'
+import { formatMoney, formatShares } from './lib/format'
+import { fundableCount } from './lib/orders'
 import type { QueuedAction } from './lib/trades'
 import { useHashRoute } from './hooks/useHashRoute'
 import {
@@ -48,7 +49,11 @@ function unreachable(e: unknown): boolean {
  */
 function withQueued(account: Account | null, holdings: Holding[], q: QueuedAction | null): Account | null {
   if (!account || !q) return account
-  const value = holdings.find((h) => h.ticker === q.ticker)?.market_value ?? 0
+  const held = holdings.find((h) => h.ticker === q.ticker)
+  const full = held?.market_value ?? 0
+  // A partial sale takes out only the sold share of the position's value.
+  const value =
+    q.whole || held?.shares == null || q.amount == null ? full : full * (q.amount / held.shares)
   const cash = account.cash_balance + (q.proceeds ?? 0)
   const positions = account.positions_value - value
   const equity = account.equity_source === 'derived' ? positions + cash : account.equity
@@ -88,7 +93,11 @@ function UndoToast({
       className="pointer-events-auto flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-border bg-popover px-4 py-2.5 text-[13px] tnum shadow-[0_8px_24px_-8px_rgb(0_0_0_/_0.35)]"
     >
       <span>
-        {action.kind === 'sell' ? 'Sold' : 'Deleted'}{' '}
+        {action.kind === 'sell'
+          ? action.whole || action.amount == null
+            ? 'Sold'
+            : `Sold ${formatShares(action.amount)} of`
+          : 'Deleted'}{' '}
         <span className="font-mono font-medium">{action.ticker}</span>
         {action.proceeds != null && (
           <span className="text-muted-foreground"> · {formatMoney(action.proceeds, 2)} to cash</span>
@@ -395,7 +404,7 @@ export default function App() {
       const { ticker } = action
       setBusyTicker(ticker)
       try {
-        if (action.kind === 'sell') await api.sellHolding(ticker, action.price, action.toCash)
+        if (action.kind === 'sell') await api.sellHolding(ticker, action.price, action.toCash, action.amount)
         else await api.removeHolding(ticker)
         setRowErrors((e) => {
           const next = { ...e }
@@ -478,15 +487,19 @@ export default function App() {
   }, [startUndoTimer])
 
   const deleteHolding = useCallback(
-    (ticker: string) => queue({ kind: 'delete', ticker, price: null, toCash: false, proceeds: null }),
+    (ticker: string) =>
+      queue({ kind: 'delete', ticker, price: null, toCash: false, proceeds: null, amount: null, whole: true }),
     [queue],
   )
 
   const sellHolding = useCallback(
-    (ticker: string, price: number | null, toCash: boolean) => {
+    (ticker: string, price: number | null, toCash: boolean, amount: number | null) => {
       const held = holdings.find((h) => h.ticker === ticker)
-      const proceeds = toCash && price != null && held?.shares != null ? held.shares * price : null
-      queue({ kind: 'sell', ticker, price, toCash, proceeds })
+      const sold = amount ?? held?.shares ?? null
+      const whole = amount == null || held?.shares == null || amount >= held.shares - 1e-9
+      const proceeds = toCash && price != null && sold != null ? sold * price : null
+      // A whole-position sale needs no amount on the wire.
+      queue({ kind: 'sell', ticker, price, toCash, proceeds, amount: whole ? null : amount, whole })
     },
     [queue, holdings],
   )
@@ -553,7 +566,10 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey)
   }, [refresh, route.view, goTo, shortcutsOn])
 
-  const visibleHoldings = queued ? holdings.filter((h) => h.ticker !== queued.ticker) : holdings
+  // A whole sale or a delete hides the holding while it waits; a partial
+  // sale leaves it held.
+  const visibleHoldings =
+    queued && queued.whole ? holdings.filter((h) => h.ticker !== queued.ticker) : holdings
   const shownAccount = withQueued(account, holdings, queued)
   const exits = visibleHoldings.filter((h) => h.signal?.exit_signal).length
   const refreshing = pending.size > 0 || detailRefreshing
@@ -630,7 +646,13 @@ export default function App() {
               <TodayHeading
                 status={status}
                 exits={exits}
-                breakouts={candidates.length}
+                breakouts={status?.breakouts_total ?? candidates.length}
+                fundable={
+                  shownAccount && shownAccount.equity_source !== 'default'
+                    ? fundableCount(candidates, new Set(visibleHoldings.map((h) => h.ticker)), shownAccount.cash_balance)
+                    : null
+                }
+                shown={candidates.length}
                 loading={firstLoad('status') || firstLoad('candidates')}
               />
               <AccountPanel
@@ -644,6 +666,7 @@ export default function App() {
                 candidates={candidates}
                 account={shownAccount}
                 asOf={status?.signals_as_of ?? null}
+                breakoutsTotal={status?.breakouts_total ?? null}
                 loading={firstLoad('holdings') || firstLoad('candidates')}
                 holdingsError={errors.holdings ?? null}
                 candidatesError={errors.candidates ?? null}

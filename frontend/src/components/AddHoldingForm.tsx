@@ -64,7 +64,7 @@ export function AddHoldingForm({
 
   return (
     <div className="px-5 py-3 border-t border-border">
-      <form onSubmit={handleSubmit} className="flex flex-wrap items-center gap-2" aria-label="Add a holding">
+      <form onSubmit={handleSubmit} className="flex flex-wrap items-center gap-2" aria-label="Add something you already own">
         <Input
           id="add-ticker"
           value={ticker}
@@ -112,6 +112,14 @@ export function AddHoldingForm({
               Check the spelling. If it's a real Yahoo symbol it still gets a signal on the next run;
               press Add to holdings again to add it.
             </span>
+          </span>
+        )}
+        {!message && !unknownTicker && (
+          // Two ways to add a position move cash differently; say which
+          // this one is before it inflates equity.
+          <span className="basis-full text-xs text-muted-foreground">
+            For something you already own; cash doesn't change. To record a new purchase, use Record
+            buy on its row or chart.
           </span>
         )}
         {message && (
