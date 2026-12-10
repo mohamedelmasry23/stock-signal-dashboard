@@ -20,15 +20,19 @@ export function TickerLink({
   ticker,
   onSelect,
   className,
+  ...rest
 }: {
   ticker: string
   onSelect?: (ticker: string) => void
   className?: string
+  /** Hook for keyboard navigation (j/k steps through `data-nav="candidate"`). */
+  'data-nav'?: string
 }) {
   if (!onSelect) return <span className={className}>{ticker}</span>
 
   return (
     <button
+      {...rest}
       type="button"
       onClick={() => onSelect(ticker)}
       aria-label={`Open ${ticker} detail chart`}

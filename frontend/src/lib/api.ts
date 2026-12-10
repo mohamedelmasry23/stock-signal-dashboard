@@ -55,7 +55,14 @@ export interface EntryCandidate {
 
 export interface Status {
   demo_mode: boolean
+  /** When the pipeline last ran — NOT which session it describes. */
   signals_last_updated: string | null
+  /** The newest completed session in the signals table, as YYYY-MM-DD. */
+  signals_as_of: string | null
+  /** Tickers the last run computed; null before any run. */
+  scanned_last_run: number | null
+  /** Scan universe plus holdings outside it — what the run should reach. */
+  scan_universe: number
 }
 
 export type EquitySource = 'override' | 'derived' | 'default'
@@ -137,8 +144,8 @@ export interface WatchItem {
  * The live watchlist and everything needed to say how much to trust it.
  *
  * `stale` is computed server-side and must be used as-is — do NOT reach for
- * `isStale()` from lib/format, which is hardcoded to 24 hours for the daily
- * pipeline and is wrong here by three orders of magnitude.
+ * `signalsBehind()` from lib/market, which judges the once-a-day pipeline
+ * against the trading calendar and is wrong here by orders of magnitude.
  */
 export interface Watch {
   items: WatchItem[]

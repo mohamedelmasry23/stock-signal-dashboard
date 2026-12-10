@@ -263,21 +263,12 @@ def test_an_in_progress_bar_never_carries_a_signal_marker(client, db, monkeypatc
     """A partial candle can be drawn — dimmed, and labelled as such — but a
     triangle on it would assert that a signal fired, which today's session
     has not yet earned."""
-    from app import main
-
-    # The endpoint decides "partial" by comparing the last bar with
-    # main's `date.today()`, so pin that clock to a fixed weekday and end
-    # the frame on it. Built off the real today instead, a weekend run's
-    # last business day is Friday — a finished session — and the test
-    # failed every Saturday and Sunday.
+    # The endpoint decides "partial" from New York's clock, so pin it to a
+    # weekday mid-session and end the frame on that day. Built off the real
+    # today instead, a weekend run's last business day is Friday — a
+    # finished session — and the test failed every Saturday and Sunday.
     session = date(2026, 8, 11)  # a Tuesday
-
-    class FixedDate(date):
-        @classmethod
-        def today(cls):
-            return session
-
-    monkeypatch.setattr(main, "date", FixedDate)
+    _pin_new_york_clock(monkeypatch, session, 11, 0)
 
     # The step has to exceed the high/low padding or the close only ever
     # equals the prior high and nothing breaks out — which would make the
@@ -422,3 +413,56 @@ def test_the_range_parameter_changes_how_much_is_returned(client, db, monkeypatc
 
     assert 0 < short < long_
     assert client.get("/api/ticker/AAA?range=NOPE").status_code == 422
+
+
+def _pin_new_york_clock(monkeypatch, day, hour, minute):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from app import watch
+
+    now = datetime(day.year, day.month, day.day, hour, minute, tzinfo=ZoneInfo("America/New_York"))
+    monkeypatch.setattr(watch, "market_now_et", lambda: now)
+
+
+def _rising_frame(session):
+    closes = [100.0 + 2 * i for i in range(120)]
+    idx = pd.bdate_range(end=session, periods=len(closes))
+    return pd.DataFrame(
+        {
+            "Open": closes,
+            "High": [c + 1 for c in closes],
+            "Low": [c - 1 for c in closes],
+            "Close": closes,
+            "Volume": [1_000_000] * len(closes),
+        },
+        index=idx,
+    )
+
+
+def test_todays_bar_is_finished_once_new_york_has_closed(client, db, monkeypatch):
+    """After 16:05 ET today's bar is a completed session, whatever the
+    machine's own clock says. Calling it "still trading" at 21:47 ET put the
+    detail page in contradiction with its own "At last close" badge."""
+    session = date(2026, 8, 11)  # a Tuesday
+    _pin_new_york_clock(monkeypatch, session, 21, 47)
+    monkeypatch.setattr(history, "_fetch_history", lambda t: _rising_frame(session))
+    db.add(Universe(ticker="AAA", asset_class="equity", active=True))
+    db.commit()
+
+    body = client.get("/api/ticker/AAA?range=MAX").json()
+
+    assert body["partial_last_bar"] is False
+    assert body["bars"]["dates"][-1] == session.isoformat()
+
+
+def test_todays_bar_is_still_trading_before_the_settle_cutoff(client, db, monkeypatch):
+    """16:00 is the bell but the close isn't settled until 16:05 — the same
+    cutoff the pipeline uses."""
+    session = date(2026, 8, 11)
+    _pin_new_york_clock(monkeypatch, session, 16, 2)
+    monkeypatch.setattr(history, "_fetch_history", lambda t: _rising_frame(session))
+    db.add(Universe(ticker="AAA", asset_class="equity", active=True))
+    db.commit()
+
+    assert client.get("/api/ticker/AAA?range=MAX").json()["partial_last_bar"] is True

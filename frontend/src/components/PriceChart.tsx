@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useState } from 'react'
+import { useElementWidth } from '../hooks/useElementWidth'
 import type { TickerBars } from '../lib/api'
 import { formatPrice } from '../lib/format'
 
@@ -32,7 +33,8 @@ import { formatPrice } from '../lib/format'
  * the whole thing theme-switches without a re-render.
  */
 
-const WIDTH = 900
+// Drawn at the measured width of its container (see useElementWidth), so
+// one unit is one CSS pixel and labels keep their real size on a phone.
 const PRICE_H = 300
 const GAP = 6
 const VOL_H = 48
@@ -41,13 +43,11 @@ const PAD = { top: 10, right: 56, left: 8 }
 
 const HEIGHT = PAD.top + PRICE_H + GAP + VOL_H + AXIS_H
 const VOL_TOP = PAD.top + PRICE_H + GAP
-const PLOT_W = WIDTH - PAD.left - PAD.right
 
 // A candle body needs roughly 3px to read as a body rather than as a line,
-// and the plot is ~836px wide, so about 278 bars is the ceiling. 260 is a
-// round number just under it, and happens to be about a trading year: 6M
-// and 1Y draw candles, 2Y and longer switch to a close line.
-const CANDLE_MAX_BARS = 260
+// so the bar count that still draws candles depends on the plot's width:
+// about 260 (a trading year) on a desktop card, about 100 on a phone.
+const PX_PER_CANDLE = 3.2
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
@@ -144,6 +144,8 @@ export function PriceChart({
   rangeLabel?: string
 }) {
   const [hover, setHover] = useState<number | null>(null)
+  const [wrap, width] = useElementWidth<HTMLDivElement>(900)
+  const plotW = width - PAD.left - PAD.right
 
   const n = bars.dates.length
 
@@ -168,7 +170,7 @@ export function PriceChart({
     const volumes = bars.volume.filter((v): v is number => v != null)
     const volMax = volumes.length ? Math.max(...volumes) : 0
 
-    const step = PLOT_W / n
+    const step = plotW / n
     return {
       min,
       max,
@@ -178,7 +180,7 @@ export function PriceChart({
       priceY: (v: number) => PAD.top + PRICE_H * (1 - (v - min) / (max - min)),
       volY: (v: number) => VOL_TOP + VOL_H * (1 - (volMax > 0 ? v / volMax : 0)),
     }
-  }, [bars, n])
+  }, [bars, n, plotW])
 
   const pointerIndex = useCallback(
     (clientX: number, target: SVGSVGElement) => {
@@ -189,11 +191,11 @@ export function PriceChart({
       // pixels are not viewBox units. h-auto preserves the aspect ratio, so
       // a single scale factor is exact and preserveAspectRatio's
       // letterboxing never applies.
-      const vx = (clientX - rect.left) * (WIDTH / rect.width)
+      const vx = (clientX - rect.left) * (width / rect.width)
       const i = Math.floor((vx - PAD.left) / geometry.step)
       return Math.min(n - 1, Math.max(0, i))
     },
-    [geometry, n],
+    [geometry, n, width],
   )
 
   const onKeyDown = useCallback(
@@ -219,7 +221,7 @@ export function PriceChart({
   if (!geometry || n === 0) return null
 
   const { min, max, volMax, step, xFor, priceY, volY } = geometry
-  const drawCandles = n <= CANDLE_MAX_BARS
+  const drawCandles = n <= Math.floor(plotW / PX_PER_CANDLE)
   const bodyWidth = Math.max(1, step * 0.6)
 
   const priceTicks = niceTicks(min, max)
@@ -299,10 +301,12 @@ export function PriceChart({
 
   return (
     <figure className="m-0">
-      <div className="relative">
+      <div ref={wrap} className="relative w-full">
         <svg
-          viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
-          className="w-full h-auto touch-pan-y focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm"
+          width={width}
+          height={HEIGHT}
+          viewBox={`0 0 ${width} ${HEIGHT}`}
+          className="block touch-pan-y focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm"
           role="img"
           tabIndex={0}
           aria-label={
@@ -326,7 +330,7 @@ export function PriceChart({
           <rect
             x={PAD.left}
             y={PAD.top}
-            width={PLOT_W}
+            width={plotW}
             height={PRICE_H + GAP + VOL_H}
             fill="transparent"
           />
@@ -335,17 +339,17 @@ export function PriceChart({
             <g key={value}>
               <line
                 x1={PAD.left}
-                x2={WIDTH - PAD.right}
+                x2={width - PAD.right}
                 y1={priceY(value)}
                 y2={priceY(value)}
                 stroke="var(--border)"
                 strokeWidth={1}
               />
               <text
-                x={WIDTH - PAD.right + 6}
+                x={width - PAD.right + 6}
                 y={priceY(value)}
                 dominantBaseline="middle"
-                fontSize={10}
+                fontSize={11}
                 fill="var(--muted-foreground)"
               >
                 {formatPrice(value)}
@@ -361,7 +365,7 @@ export function PriceChart({
               real opacity it stops being a backdrop and starts competing
               with the candles it exists to frame. */}
           {channelPath && (
-            <path d={channelPath} fill="var(--chart-2)" opacity={0.07} stroke="none" />
+            <path d={channelPath} fill="var(--muted-foreground)" opacity={0.06} stroke="none" />
           )}
           <path
             d={bandPath(bars.donchian_high)}
@@ -370,13 +374,13 @@ export function PriceChart({
             strokeWidth={1}
             opacity={0.85}
           />
+          {/* The exit level is neutral: blue is reserved for entries. */}
           <path
             d={bandPath(bars.donchian_low)}
             fill="none"
-            stroke="var(--chart-2)"
-            strokeWidth={1}
+            stroke="var(--muted-foreground)"
+            strokeWidth={1.25}
             strokeDasharray="4 3"
-            opacity={0.85}
           />
 
           {drawCandles ? (
@@ -475,17 +479,17 @@ export function PriceChart({
           </g>
           <line
             x1={PAD.left}
-            x2={WIDTH - PAD.right}
+            x2={width - PAD.right}
             y1={VOL_TOP + VOL_H}
             y2={VOL_TOP + VOL_H}
             stroke="var(--border)"
             strokeWidth={1}
           />
           <text
-            x={WIDTH - PAD.right + 6}
+            x={width - PAD.right + 6}
             y={VOL_TOP + VOL_H / 2}
             dominantBaseline="middle"
-            fontSize={9}
+            fontSize={10}
             fill="var(--muted-foreground)"
           >
             vol
@@ -506,7 +510,7 @@ export function PriceChart({
                 x={xFor(i)}
                 y={HEIGHT - 6}
                 textAnchor="middle"
-                fontSize={10}
+                fontSize={11}
                 fill="var(--muted-foreground)"
               >
                 {bars.dates[i].slice(5, 7) === '01'
@@ -532,7 +536,7 @@ export function PriceChart({
                 <>
                   <line
                     x1={PAD.left}
-                    x2={WIDTH - PAD.right}
+                    x2={width - PAD.right}
                     y1={priceY(bars.close[hover] as number)}
                     y2={priceY(bars.close[hover] as number)}
                     stroke="var(--muted-foreground)"
@@ -547,7 +551,7 @@ export function PriceChart({
                     fill="var(--foreground)"
                   />
                   <rect
-                    x={WIDTH - PAD.right + 2}
+                    x={width - PAD.right + 2}
                     y={priceY(bars.close[hover] as number) - 8}
                     width={PAD.right - 4}
                     height={16}
@@ -555,10 +559,10 @@ export function PriceChart({
                     fill="var(--foreground)"
                   />
                   <text
-                    x={WIDTH - PAD.right + 6}
+                    x={width - PAD.right + 6}
                     y={priceY(bars.close[hover] as number)}
                     dominantBaseline="middle"
-                    fontSize={10}
+                    fontSize={11}
                     fill="var(--background)"
                   >
                     {formatPrice(bars.close[hover])}
@@ -581,11 +585,11 @@ export function PriceChart({
             levels — the numbers you can't get any other way. */}
         {hovered && (
           <div
-            className="pointer-events-none absolute top-1 z-10 rounded-md border border-border bg-popover/95 px-1.5 py-1 text-[10px] leading-tight tnum whitespace-nowrap shadow-[0_1px_2px_0_rgb(0_0_0_/_0.18)]"
+            className="pointer-events-none absolute top-1 z-10 rounded-md border border-border bg-popover/95 px-1.5 py-1 text-[11px] leading-tight tnum whitespace-nowrap shadow-[0_1px_2px_0_rgb(0_0_0_/_0.18)]"
             style={{
-              left: `${(xFor(hover as number) / WIDTH) * 100}%`,
+              left: `${(xFor(hover as number) / width) * 100}%`,
               transform:
-                (xFor(hover as number) / WIDTH) > 0.6 ? 'translateX(-100%)' : 'translateX(6px)',
+                (xFor(hover as number) / width) > 0.6 ? 'translateX(-100%)' : 'translateX(6px)',
             }}
           >
             <p className="font-medium">
@@ -617,7 +621,7 @@ export function PriceChart({
           : ''}
       </div>
 
-      <figcaption className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-2 text-[11px] text-muted-foreground">
+      <figcaption className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-2 text-xs text-muted-foreground">
         <span className="inline-flex items-center gap-1.5">
           <svg width={12} height={4} aria-hidden="true" className="shrink-0">
             <line x1={0} y1={2} x2={12} y2={2} stroke="var(--chart-2)" strokeWidth={2} />
@@ -631,7 +635,7 @@ export function PriceChart({
               y1={2}
               x2={12}
               y2={2}
-              stroke="var(--chart-2)"
+              stroke="var(--muted-foreground)"
               strokeWidth={2}
               strokeDasharray="4 3"
             />

@@ -1,21 +1,32 @@
-import { Info, Wallet } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { Check, Pencil } from 'lucide-react'
+import { useEffect, useId, useState } from 'react'
 import type { Account, AccountPatch, EquitySource } from '../lib/api'
 import { formatMoney } from '../lib/format'
-import { Badge, Button, Card, CardHeader, Input, Skeleton, cn } from './ui'
+import { Button, InfoTip, Input, Skeleton, cn } from './ui'
 
 const sourceLabel: Record<EquitySource, string> = {
-  derived: 'From holdings + cash',
-  override: 'Manually set',
-  default: 'Placeholder',
+  derived: 'holdings + cash',
+  override: 'set by hand',
+  default: 'placeholder',
 }
 
 const sourceHint: Record<EquitySource, string> = {
-  derived: 'Market value of your holdings plus your cash balance. Updates as soon as you add or change a holding — no pipeline run needed.',
-  override: 'You set this figure explicitly. Clear it to go back to deriving equity from holdings + cash.',
-  default: "No holdings valued and no cash set, so sizing falls back to a $100k placeholder. Add holdings or a cash balance to size against your real account.",
+  derived:
+    'Market value of your holdings plus your cash balance. Updates as soon as you add or change a holding — no pipeline run needed.',
+  override:
+    'You set this figure explicitly. Clear the override to go back to deriving equity from holdings + cash.',
+  default:
+    'No holdings valued and no cash set, so sizing falls back to a $100k placeholder. Add holdings or a cash balance to size against your real account.',
 }
 
+type Field = 'cash' | 'risk' | 'override'
+
+/**
+ * The account as one line: equity, cash, and the risk budget every size on
+ * the page is computed from. Settings you change a few times a year used to
+ * take the first full-width slot and the two biggest numbers on the page;
+ * they now sit behind Edit.
+ */
 export function AccountPanel({
   account,
   loading,
@@ -25,14 +36,17 @@ export function AccountPanel({
   loading: boolean
   onUpdate: (patch: AccountPatch) => Promise<void>
 }) {
+  const [editing, setEditing] = useState(false)
   const [cashDraft, setCashDraft] = useState('')
   const [riskDraft, setRiskDraft] = useState('')
   const [overrideDraft, setOverrideDraft] = useState('')
   const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [errors, setErrors] = useState<Partial<Record<Field, string>>>({})
+  const [saved, setSaved] = useState<Field | null>(null)
+  const formId = useId()
 
   // Re-sync drafts whenever the server figure changes, so an edit made
-  // elsewhere (or a rejected value) doesn't leave stale text in the inputs.
+  // elsewhere doesn't leave stale text in the inputs.
   useEffect(() => {
     if (!account) return
     setCashDraft(account.cash_balance ? String(account.cash_balance) : '')
@@ -40,178 +54,167 @@ export function AccountPanel({
     setOverrideDraft(account.equity_override != null ? String(account.equity_override) : '')
   }, [account])
 
-  async function save(patch: AccountPatch) {
+  useEffect(() => {
+    if (!saved) return
+    const t = window.setTimeout(() => setSaved(null), 2500)
+    return () => window.clearTimeout(t)
+  }, [saved])
+
+  async function save(field: Field, patch: AccountPatch) {
     setSaving(true)
-    setError(null)
+    setErrors((e) => ({ ...e, [field]: undefined }))
     try {
       await onUpdate(patch)
+      setSaved(field)
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not save.')
+      setErrors((prev) => ({ ...prev, [field]: e instanceof Error ? e.message : 'Could not save.' }))
     } finally {
       setSaving(false)
     }
   }
 
+  function fail(field: Field, message: string) {
+    setErrors((e) => ({ ...e, [field]: message }))
+  }
+
   function commitCash() {
-    const v = cashDraft.trim() === '' ? 0 : Number(cashDraft)
-    if (Number.isNaN(v) || v < 0) return setCashDraft(String(account?.cash_balance ?? ''))
-    if (v !== account?.cash_balance) void save({ cash_balance: v })
+    const raw = cashDraft.trim().replace(/[$,]/g, '')
+    const v = raw === '' ? 0 : Number(raw)
+    if (Number.isNaN(v)) return fail('cash', 'Enter a dollar amount, like 2500.')
+    if (v < 0) return fail('cash', "Cash can't be negative.")
+    setErrors((e) => ({ ...e, cash: undefined }))
+    if (v !== account?.cash_balance) void save('cash', { cash_balance: v })
   }
 
   function commitRisk() {
-    const pct = Number(riskDraft)
+    const pct = Number(riskDraft.trim().replace('%', ''))
     if (Number.isNaN(pct) || pct <= 0 || pct > 100) {
-      return setRiskDraft(String(+((account?.risk_fraction ?? 0.01) * 100).toFixed(4)))
+      return fail('risk', 'Risk must be more than 0% and at most 100%.')
     }
+    setErrors((e) => ({ ...e, risk: undefined }))
     const frac = pct / 100
-    if (Math.abs(frac - (account?.risk_fraction ?? 0)) > 1e-9) void save({ risk_fraction: frac })
+    if (Math.abs(frac - (account?.risk_fraction ?? 0)) > 1e-9) void save('risk', { risk_fraction: frac })
   }
 
   function commitOverride() {
-    const raw = overrideDraft.trim()
+    const raw = overrideDraft.trim().replace(/[$,]/g, '')
     // Empty clears the override — sent as an explicit null, which is the
     // only way to return equity to the derived figure.
     if (raw === '') {
-      if (account?.equity_override != null) void save({ equity_override: null })
+      setErrors((e) => ({ ...e, override: undefined }))
+      if (account?.equity_override != null) void save('override', { equity_override: null })
       return
     }
     const v = Number(raw)
-    if (Number.isNaN(v) || v < 0) return setOverrideDraft(String(account?.equity_override ?? ''))
-    if (v !== account?.equity_override) void save({ equity_override: v })
+    if (Number.isNaN(v) || v <= 0) return fail('override', 'Enter a positive dollar amount, or leave it empty.')
+    setErrors((e) => ({ ...e, override: undefined }))
+    if (v !== account?.equity_override) void save('override', { equity_override: v })
   }
 
-  if (loading || !account) {
+  if (loading && !account) {
+    return <Skeleton className="h-11 w-full mb-6" />
+  }
+  if (!account) return null
+
+  const field = (
+    name: Field,
+    label: string,
+    value: string,
+    set: (v: string) => void,
+    commit: () => void,
+    extra: { placeholder?: string; width: string; hint?: string },
+  ) => {
+    const errorId = `${formId}-${name}-error`
     return (
-      <Card className="mb-6">
-        <CardHeader title="Account" />
-        <div className="px-5 py-4 space-y-3">
-          <Skeleton className="h-8 w-48" />
-          <Skeleton className="h-4 w-full" />
-        </div>
-      </Card>
+      <div className="flex flex-col gap-1">
+        <label className="flex items-center gap-2 text-xs">
+          <span className="text-muted-foreground">{label}</span>
+          <Input
+            value={value}
+            onChange={(e) => set(e.target.value)}
+            onBlur={commit}
+            onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+            disabled={saving}
+            inputMode="decimal"
+            placeholder={extra.placeholder}
+            aria-invalid={errors[name] ? true : undefined}
+            aria-describedby={errors[name] ? errorId : undefined}
+            className={cn(extra.width, 'tnum')}
+          />
+          <span aria-live="polite" className="inline-flex w-4">
+            {saved === name && <Check size={14} className="text-positive" aria-label="Saved" />}
+          </span>
+        </label>
+        {errors[name] ? (
+          <span id={errorId} role="alert" className="text-xs text-destructive">
+            {errors[name]}
+          </span>
+        ) : extra.hint ? (
+          <span className="text-xs text-muted-foreground">{extra.hint}</span>
+        ) : null}
+      </div>
     )
   }
 
   return (
-    <Card className="mb-6">
-      <CardHeader
-        title={
-          <span className="flex items-center gap-2">
-            <Wallet size={14} />
-            Account
-          </span>
-        }
-        subtitle="Drives every position-size suggestion below"
-        action={
-          <Badge tone={account.equity_source === 'default' ? 'muted' : 'outline'}>
-            {sourceLabel[account.equity_source]}
-          </Badge>
-        }
-      />
-
-      <div className="px-5 py-4">
-        <div className="flex flex-wrap items-end gap-x-8 gap-y-4">
-          <div>
-            <p className="text-[11px] text-muted-foreground mb-1">Equity</p>
-            <p
-              className={cn(
-                'text-2xl font-semibold tracking-tight tnum',
-                account.equity_source === 'default' && 'text-muted-foreground',
-              )}
-            >
-              {formatMoney(account.equity)}
-            </p>
-          </div>
-
-          <div>
-            <p className="text-[11px] text-muted-foreground mb-1">Risk per position</p>
-            <p className="text-2xl font-semibold tracking-tight tnum">
-              {formatMoney(account.risk_dollars)}
-            </p>
-          </div>
-
-          <div className="text-[11px] text-muted-foreground leading-relaxed max-w-xs">
-            <span className="inline-flex items-start gap-1.5">
-              <Info size={12} className="mt-0.5 shrink-0" />
-              {sourceHint[account.equity_source]}
-            </span>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-x-6 gap-y-3 mt-5 pt-4 border-t border-border">
-          <label className="flex items-center gap-2 text-xs">
-            <span className="text-muted-foreground">Cash</span>
-            <Input
-              value={cashDraft}
-              onChange={(e) => setCashDraft(e.target.value)}
-              onBlur={commitCash}
-              onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
-              disabled={saving}
-              inputMode="decimal"
-              placeholder="0"
-              aria-label="Cash balance"
-              className="w-28 tnum"
-            />
-          </label>
-
-          <label className="flex items-center gap-2 text-xs">
-            <span className="text-muted-foreground">Risk %</span>
-            <Input
-              value={riskDraft}
-              onChange={(e) => setRiskDraft(e.target.value)}
-              onBlur={commitRisk}
-              onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
-              disabled={saving}
-              inputMode="decimal"
-              aria-label="Risk percent per position"
-              className="w-20 tnum"
-            />
-          </label>
-
-          <label className="flex items-center gap-2 text-xs">
-            <span className="text-muted-foreground">Override equity</span>
-            <Input
-              value={overrideDraft}
-              onChange={(e) => setOverrideDraft(e.target.value)}
-              onBlur={commitOverride}
-              onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
-              disabled={saving}
-              inputMode="decimal"
-              placeholder="auto"
-              aria-label="Equity override"
-              className="w-28 tnum"
-            />
-          </label>
-
-          {account.equity_override != null && (
-            <Button
-              variant="ghost"
-              onClick={() => void save({ equity_override: null })}
-              disabled={saving}
-            >
-              Use derived
-            </Button>
-          )}
-
-          <span className="text-[11px] text-muted-foreground tnum">
-            Holdings {formatMoney(account.positions_value)}
-            {account.unvalued_holdings > 0 && (
-              <span
-                className="ml-1"
-                title="These holdings have no share count, or no computed close yet, so they aren't counted toward equity."
-              >
-                · {account.unvalued_holdings} not valued
-              </span>
+    <section aria-label="Account" className="mb-6 rounded-lg border border-border bg-card px-5 py-3">
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-[13px] tnum">
+        <span className="flex items-center gap-1.5">
+          <span className="text-muted-foreground">Equity</span>
+          <span
+            className={cn(
+              'font-semibold',
+              account.equity_source === 'default' && 'text-muted-foreground',
             )}
+          >
+            {formatMoney(account.equity)}
           </span>
-
-          {error && (
-            <span role="alert" className="text-xs text-destructive">
-              {error}
-            </span>
-          )}
-        </div>
+          <span className="text-xs text-muted-foreground">({sourceLabel[account.equity_source]})</span>
+          <InfoTip label="equity">{sourceHint[account.equity_source]}</InfoTip>
+        </span>
+        <span>
+          <span className="text-muted-foreground">Cash </span>
+          <span className="font-semibold">{formatMoney(account.cash_balance)}</span>
+        </span>
+        <span>
+          <span className="text-muted-foreground">Risk </span>
+          <span className="font-semibold">{+(account.risk_fraction * 100).toFixed(2)}%</span>
+          <span className="text-muted-foreground"> = </span>
+          <span className="font-semibold">{formatMoney(account.risk_dollars)}</span>
+          <span className="text-muted-foreground"> per position</span>
+        </span>
+        {account.unvalued_holdings > 0 && (
+          <span className="text-xs text-destructive">
+            {account.unvalued_holdings} holding{account.unvalued_holdings === 1 ? ' has' : 's have'} no
+            amount and {account.unvalued_holdings === 1 ? "isn't" : "aren't"} counted
+          </span>
+        )}
+        <Button
+          variant="ghost"
+          onClick={() => setEditing((e) => !e)}
+          aria-expanded={editing}
+          aria-controls={formId}
+          className="ml-auto px-2"
+        >
+          <Pencil size={12} aria-hidden="true" />
+          {editing ? 'Done' : 'Edit'}
+        </Button>
       </div>
-    </Card>
+
+      {editing && (
+        <div
+          id={formId}
+          className="flex flex-wrap items-start gap-x-6 gap-y-3 mt-3 pt-3 border-t border-border"
+        >
+          {field('cash', 'Cash', cashDraft, setCashDraft, commitCash, { placeholder: '0', width: 'w-28' })}
+          {field('risk', 'Risk % per position', riskDraft, setRiskDraft, commitRisk, { width: 'w-20' })}
+          {field('override', 'Equity override', overrideDraft, setOverrideDraft, commitOverride, {
+            placeholder: 'from holdings',
+            width: 'w-32',
+            hint: 'Leave empty to use holdings + cash.',
+          })}
+        </div>
+      )}
+    </section>
   )
 }

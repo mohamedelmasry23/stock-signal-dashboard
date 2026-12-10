@@ -1,6 +1,6 @@
 import json
 from contextlib import asynccontextmanager
-from datetime import date
+from datetime import date, timedelta
 from typing import Annotated, List, Literal, Optional
 
 import pandas as pd
@@ -624,7 +624,14 @@ def ticker_detail(
     equity, _ = resolve_equity(db, prices)
     risk = get_settings(db).risk_fraction
 
-    today = date.today()
+    # New York's clock, not the machine's. "Is the last bar still trading?"
+    # is a question about the exchange session, and the same 16:05 cutoff the
+    # pipeline uses (drop_in_progress_bar) answers it. Comparing against a
+    # bare date.today() called every bar dated today partial — so at 21:47 ET
+    # the page said "Today's bar is still trading" beside an "At last close"
+    # badge, about a session that had finished hours earlier.
+    now_et = watch.market_now_et()
+    today = now_et.date()
     bars = _empty_bars()
     partial_last_bar = False
     computed_row = None
@@ -645,7 +652,9 @@ def ticker_detail(
             full[flag] = on & ~on.shift(1, fill_value=False)
 
         last_bar_date = full.index[-1].date()
-        partial_last_bar = last_bar_date >= today
+        partial_last_bar = last_bar_date > today or (
+            last_bar_date == today and now_et.time() < watch.SESSION_COMPLETE_ET
+        )
 
         # The last bar that is actually a bar. Markers and any computed
         # levels come from here, never from a session still trading.
@@ -763,12 +772,45 @@ def ticker_detail(
     )
 
 
+# How far back from the newest `updated_at` a row still counts as touched by
+# the same pipeline run. A full run takes a few minutes; runs are a day
+# apart. Three hours sits comfortably between the two.
+LAST_RUN_WINDOW = timedelta(hours=3)
+
+
 @app.get("/api/status", response_model=schemas.StatusOut)
 def status(db: Session = Depends(get_db)):
-    """When the signals were last computed, so the frontend can flag stale
-    data."""
+    """When the signals were last computed, which session they describe, and
+    how much of the universe the last run actually reached.
+
+    `signals_as_of` is the newest completed session in the table — the honest
+    "which close is this" field; `signals_last_updated` only says when the
+    pipeline last ran (see CLAUDE.md).
+
+    Coverage is read off the rows rather than recorded by the run: the
+    pipeline stamps `updated_at` on every ticker it computes and leaves a
+    failed ticker's old row alone, so rows stamped within a few hours of the
+    newest stamp are the ones the last run reached. A run that fetched 270 of
+    547 tickers then reads as 270/547 instead of looking identical to a
+    healthy one.
+    """
     last = db.query(func.max(models.Signal.updated_at)).scalar()
+    as_of = db.query(func.max(models.Signal.as_of_date)).scalar()
+
+    scanned = None
+    if last is not None:
+        scanned = (
+            db.query(func.count(models.Signal.ticker))
+            .filter(models.Signal.updated_at >= last - LAST_RUN_WINDOW)
+            .scalar()
+        )
+    universe = {t for (t,) in db.query(models.Universe.ticker).all()}
+    universe |= {t for (t,) in db.query(models.Holding.ticker).all()}
+
     return schemas.StatusOut(
         demo_mode=DEMO_MODE,
         signals_last_updated=last,
+        signals_as_of=as_of,
+        scanned_last_run=scanned,
+        scan_universe=len(universe),
     )

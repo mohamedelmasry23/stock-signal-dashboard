@@ -1,105 +1,155 @@
-import { Moon, MoonStar, RefreshCw, Sun, Sunrise } from 'lucide-react'
-import type { LucideIcon } from 'lucide-react'
+import { Moon, RefreshCw, Sun } from 'lucide-react'
+import type { View } from '../hooks/useHashRoute'
 import { useTheme } from '../hooks/useTheme'
-import { greetingText, useGreeting, type TimeOfDay } from '../hooks/useGreeting'
 import type { Status } from '../lib/api'
-import { absoluteTime, isStale, relativeTime } from '../lib/format'
-import { Badge, Button, Skeleton } from './ui'
+import { absoluteTime, relativeTime } from '../lib/format'
+import { expectedSession, shortDay, signalsBehind } from '../lib/market'
+import { Badge, Button, InfoTip, Skeleton, cn } from './ui'
 
-// Who the greeting addresses. Comes from VITE_USER_NAME (set it in
-// .env.local) rather than being hardcoded, so a fork or a deploy doesn't
-// need a source edit. Unset means no name at all — a generic
-// "Good Evening" is the safe default for anything public.
-const USER_NAME = import.meta.env.VITE_USER_NAME?.trim() || null
+/**
+ * The mark: a Donchian channel — a 55-day high stepping up, a 20-day low
+ * beneath it — with the close breaking out through the top. Drawn rather
+ * than borrowed from an icon set, because it is the one picture of what
+ * this tool does.
+ */
+function Mark() {
+  return (
+    <svg width={22} height={22} viewBox="0 0 22 22" aria-hidden="true" className="shrink-0">
+      <path d="M2 9 H8 V7 H14 V5 H20" fill="none" stroke="var(--chart-2)" strokeWidth={1.75} />
+      <path
+        d="M2 17 H7 V18 H13 V16 H20"
+        fill="none"
+        stroke="var(--muted-foreground)"
+        strokeWidth={1.5}
+        strokeDasharray="2.5 2"
+      />
+      <path
+        d="M2 14 L6 12.5 L9 13.5 L13 10 L16 6 L20 2.5"
+        fill="none"
+        stroke="var(--foreground)"
+        strokeWidth={1.75}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
 
-// MoonStar rather than plain Moon for the evening: the theme toggle on
-// the right already uses Moon, and two identical moons in one header
-// reads as a duplicated control.
-const greetingIcon: Record<TimeOfDay, LucideIcon> = {
-  morning: Sunrise,
-  afternoon: Sun,
-  evening: MoonStar,
+function NavLink({
+  active,
+  onClick,
+  children,
+}: {
+  active: boolean
+  onClick: () => void
+  children: string
+}) {
+  return (
+    <a
+      href={children === 'Research' ? '#/research' : '#/'}
+      onClick={(e) => {
+        e.preventDefault()
+        onClick()
+      }}
+      aria-current={active ? 'page' : undefined}
+      className={cn(
+        'relative rounded-md px-2.5 py-1.5 text-[13px] font-medium transition-colors',
+        'pointer-coarse:py-3',
+        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+        active ? 'text-foreground bg-secondary' : 'text-muted-foreground hover:text-foreground',
+      )}
+    >
+      {children}
+    </a>
+  )
 }
 
 export function Header({
   status,
   loading,
+  view,
+  onNavigate,
   onRefresh,
   refreshing,
-  strategyLabel = 'Donchian breakout',
-  lastUpdated,
 }: {
   status: Status | null
   loading: boolean
+  view: View
+  onNavigate: (view: 'dashboard' | 'research') => void
   onRefresh: () => void
   refreshing: boolean
-  /** Named by the caller rather than derived from the route, so the header
-   *  stays presentational and knows nothing about routing. */
-  strategyLabel?: string
-  /** When the signals were last computed. */
-  lastUpdated?: string | null
 }) {
   const { theme, toggle } = useTheme()
-  const timeOfDay = useGreeting()
-  const GreetingIcon = greetingIcon[timeOfDay]
-  const updated = lastUpdated !== undefined ? lastUpdated : (status?.signals_last_updated ?? null)
-  const stale = status ? isStale(updated) : false
 
-  // Two independent guards on showing the name, and the ordering matters:
-  // it's only shown once `status` has come back AND says this isn't a demo
-  // instance. Checking `status?.demo_mode` directly would render the name
-  // during the initial load — when status is still null — and then remove
-  // it, flashing the owner's name on a public demo before the first
-  // response lands. Defaulting to the bare greeting can't leak.
-  const named = USER_NAME !== null && status !== null && !status.demo_mode
-
-  // The greeting strings carry their own trailing punctuation, so the name
-  // has to slot in *ahead* of it. Plain concatenation gives
-  // "Good Evening! Alex", which reads as two disconnected fragments.
-  // Splitting the punctuation off rather than hardcoding "!" means this
-  // still holds if the strings in useGreeting.ts are reworded later.
-  const base = greetingText[timeOfDay]
-  const trailing = base.match(/[!.?]+$/)?.[0] ?? ''
-  const stem = trailing ? base.slice(0, -trailing.length) : base
-  const greeting = named ? `${stem}, ${USER_NAME}${trailing}` : base
+  const asOf = status?.signals_as_of ?? null
+  const behind = status ? signalsBehind(asOf) : false
+  const scanned = status?.scanned_last_run ?? null
+  const universe = status?.scan_universe ?? 0
+  // Below 95% the run is partial enough that tonight's lists are missing
+  // names — say so in the header, not only in a log file.
+  const partialRun = scanned != null && universe > 0 && scanned < universe * 0.95
 
   return (
-    <header className="flex flex-wrap items-center justify-between gap-4 mb-6">
-      <div className="flex items-center gap-3 min-w-0">
-        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground">
-          <GreetingIcon size={18} strokeWidth={2.25} />
-        </div>
-        <div className="min-w-0">
-          <h1 className="text-base font-semibold tracking-tight leading-tight">
-            {greeting}
-          </h1>
-          {loading ? (
-            <Skeleton className="h-3 w-44 mt-1.5" />
-          ) : (
-            <p className="text-xs text-muted-foreground leading-tight mt-0.5">
-              {strategyLabel} · signals{' '}
-              <span title={absoluteTime(updated)}>{relativeTime(updated)}</span>
-            </p>
-          )}
-        </div>
+    <header className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 mb-8">
+      <div className="flex items-center gap-4 min-w-0">
+        <span className="flex items-center gap-2 text-[15px] font-semibold tracking-tight">
+          <Mark />
+          Donchian
+        </span>
+        <nav aria-label="Pages" className="flex items-center gap-0.5">
+          <NavLink active={view === 'dashboard'} onClick={() => onNavigate('dashboard')}>
+            Today
+          </NavLink>
+          <NavLink active={view === 'research'} onClick={() => onNavigate('research')}>
+            Research
+          </NavLink>
+        </nav>
       </div>
 
-      <div className="flex items-center gap-2">
-        {status?.demo_mode && (
-          <Badge tone="outline" title="Serving seeded fake data — no real holdings or market data">
-            Demo data
-          </Badge>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        {loading && !status ? (
+          <Skeleton className="h-3 w-40" />
+        ) : status ? (
+          <p className="flex items-center gap-1.5 text-xs text-muted-foreground tnum">
+            <span>
+              {asOf ? `${shortDay(asOf)} close` : 'No signals yet'}
+              {' · ran '}
+              <time dateTime={status.signals_last_updated ?? undefined}>
+                {relativeTime(status.signals_last_updated)}
+              </time>
+            </span>
+            {scanned != null && universe > 0 && (
+              <span className={cn(partialRun && 'text-destructive font-medium')}>
+                · {scanned.toLocaleString()}/{universe.toLocaleString()} scanned
+              </span>
+            )}
+            <InfoTip label="the last pipeline run" align="end">
+              Signals are computed once a day after the US close, at {absoluteTime(status.signals_last_updated)}{' '}
+              most recently. "Scanned" counts the tickers that run actually reached; below 95% of the
+              universe, tonight's lists are missing names.
+            </InfoTip>
+          </p>
+        ) : null}
+
+        {status?.demo_mode && <Badge tone="outline">Demo data</Badge>}
+        {!loading && behind && (
+          // Judged against the trading calendar, not a flat 24 hours, so a
+          // weekend or a holiday never raises it — only a missed run does.
+          <Badge tone="destructive">No {shortDay(expectedSession())} run yet</Badge>
         )}
-        {!loading && stale && (
-          <Badge
-            tone="muted"
-            title="The pipeline runs once daily after the US close. Older than that means a run was likely missed."
-          >
-            Stale
-          </Badge>
-        )}
-        <Button variant="secondary" onClick={onRefresh} disabled={refreshing} aria-label="Refresh data">
-          <RefreshCw size={13} className={refreshing ? 'animate-spin' : undefined} />
+
+        <Button
+          variant="secondary"
+          onClick={onRefresh}
+          disabled={refreshing}
+          aria-keyshortcuts="r"
+          title="Refresh (r)"
+        >
+          <RefreshCw
+            size={13}
+            aria-hidden="true"
+            className={cn(refreshing && 'animate-spin motion-reduce:animate-none')}
+          />
           Refresh
         </Button>
         <Button

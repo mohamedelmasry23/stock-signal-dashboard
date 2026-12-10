@@ -1,18 +1,17 @@
-import { AlertTriangle, Briefcase, Trash2 } from 'lucide-react'
-import { useState } from 'react'
+import { AlertTriangle, Briefcase, Pencil, Trash2 } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
 import type { Holding } from '../lib/api'
-import { formatMoney } from '../lib/format'
-import { dayChangePct, isLive } from '../lib/holdings'
+import { formatMoney, formatShares, unitFor } from '../lib/format'
+import { dayChangePct, isLive, isTrading } from '../lib/holdings'
 import { AddHoldingForm } from './AddHoldingForm'
 import { DayChange } from './DayChange'
 import { TickerLink } from './TickerLink'
-import { Badge, Button, Card, CardHeader, EmptyState, Input, Skeleton, cn } from './ui'
+import { Badge, Button, Card, CardHeader, EmptyState, InfoTip, Input, LiveBadge, PanelError, Skeleton, cn } from './ui'
 
 /**
- * How far today's close sits above the 20-day Donchian low, as a percentage.
- * The exit triggers when close drops below that level, so this is "headroom
- * before this position signals an exit" — the number you actually want when
- * scanning a portfolio, and one the API doesn't return directly.
+ * How far the close sits above the 20-day Donchian low, as a percentage of
+ * the close. The exit triggers when the close drops below that level, so
+ * this is the headroom before this position signals an exit.
  */
 function exitHeadroom(h: Holding): number | null {
   const s = h.signal
@@ -20,99 +19,187 @@ function exitHeadroom(h: Holding): number | null {
   return ((s.close - s.donchian_low) / s.close) * 100
 }
 
-function HoldingRow({
+/**
+ * The amount held, shown as plain text with an explicit edit control.
+ *
+ * It used to be an input that displayed the dollar value and turned into the
+ * share count on focus — a field that changed meaning, and on a touchscreen
+ * the amount was never visible at all.
+ */
+function AmountCell({
   holding,
-  onRemove,
-  onUpdateShares,
-  onSelectTicker,
   busy,
+  onSave,
 }: {
   holding: Holding
-  onRemove: (ticker: string) => void
-  onUpdateShares: (ticker: string, shares: number | null) => void
-  onSelectTicker?: (ticker: string) => void
   busy: boolean
+  onSave: (amount: number | null) => void
 }) {
-  const [sharesDraft, setSharesDraft] = useState(holding.shares?.toString() ?? '')
-  // The box shows what the position is worth, but the amount held is still
-  // the only editable number — so it swaps to the raw amount while focused
-  // and back to the dollar value on blur. Without this, showing the value
-  // would have silently removed the only way to change a holding.
   const [editing, setEditing] = useState(false)
-  const sig = holding.signal
-  const isExit = sig?.exit_signal ?? false
-  const headroom = exitHeadroom(holding)
-  const value = holding.market_value
+  const [draft, setDraft] = useState('')
+  const [error, setError] = useState<string | null>(null)
+  const input = useRef<HTMLInputElement>(null)
+  const unit = unitFor(holding.ticker)
 
-  function commitShares() {
-    const trimmed = sharesDraft.trim()
-    const parsed = trimmed === '' ? null : Number(trimmed)
-    if (parsed !== null && (Number.isNaN(parsed) || parsed < 0)) {
-      setSharesDraft(holding.shares?.toString() ?? '') // reject junk, restore
-      return
-    }
-    if (parsed !== holding.shares) onUpdateShares(holding.ticker, parsed)
+  useEffect(() => {
+    if (editing) input.current?.select()
+  }, [editing])
+
+  function start() {
+    setDraft(holding.shares?.toString() ?? '')
+    setError(null)
+    setEditing(true)
   }
 
-  // Two lines rather than one wide row: this panel sits in a ~550px column
-  // on desktop, so a single-row layout with all the stats inline cramps as
-  // soon as the grid goes 2-up. Viewport breakpoints can't see that — the
-  // container is narrow while the viewport is wide.
-  return (
-    <div
-      className={cn(
-        'px-5 py-3 border-b border-border last:border-b-0 transition-colors',
-        isExit && 'bg-destructive/[0.06]',
-      )}
-    >
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2 min-w-0">
-          <TickerLink
-            ticker={holding.ticker}
-            onSelect={onSelectTicker}
-            className="font-mono text-sm font-semibold tracking-tight"
-          />
-          {isExit && (
-            <Badge tone="destructive" title="Close is below the 20-day Donchian low">
-              <AlertTriangle size={10} />
-              Exit
-            </Badge>
-          )}
-        </div>
+  function commit() {
+    const raw = draft.trim()
+    const parsed = raw === '' ? null : Number(raw)
+    if (parsed !== null && (Number.isNaN(parsed) || parsed < 0)) {
+      setError('Enter 0 or more, or leave it empty.')
+      return
+    }
+    setEditing(false)
+    if (parsed !== holding.shares) onSave(parsed)
+  }
 
-        <div className="flex items-center gap-2 shrink-0">
+  if (editing) {
+    return (
+      <span className="inline-flex flex-col items-end gap-1">
+        <span className="inline-flex items-center gap-1.5">
           <Input
-            value={editing ? sharesDraft : value === null ? '—' : formatMoney(value, 2)}
-            onChange={(e) => setSharesDraft(e.target.value)}
-            onFocus={() => {
-              setSharesDraft(holding.shares?.toString() ?? '')
-              setEditing(true)
+            ref={input}
+            value={draft}
+            onChange={(e) => {
+              setDraft(e.target.value)
+              setError(null)
             }}
-            onBlur={() => {
-              commitShares()
-              setEditing(false)
-            }}
+            onBlur={commit}
             onKeyDown={(e) => {
               if (e.key === 'Enter') e.currentTarget.blur()
               if (e.key === 'Escape') {
-                setSharesDraft(holding.shares?.toString() ?? '')
-                e.currentTarget.blur()
+                e.stopPropagation()
+                setEditing(false)
               }
             }}
-            disabled={busy}
             inputMode="decimal"
-            aria-label={`Value of ${holding.ticker} — focus to edit the amount held`}
-            title={
-              value === null
-                ? 'No value yet — click to enter the amount you hold'
-                : `${holding.shares} × ${(holding.quote?.price ?? sig?.close)?.toFixed(2)}` +
-                  `${isLive(holding) ? ' (live)' : ' (last close)'} — click to edit the amount held`
-            }
-            className="w-28 h-7 tnum text-right"
+            aria-label={`Amount of ${holding.ticker} held${unit ? ` (${unit === 'oz' ? 'troy ounces' : 'shares'})` : ''}`}
+            aria-invalid={error ? true : undefined}
+            className="w-24 h-7 text-right tnum"
           />
-          {/* No unit suffix: the amount is in whatever unit the ticker is
-              quoted in, and holdings legitimately mix them — shares for
-              GLD, troy ounces for GC=F. */}
+          {unit && <span className="text-xs text-muted-foreground">{unit}</span>}
+        </span>
+        {error && (
+          <span role="alert" className="text-xs text-destructive">
+            {error}
+          </span>
+        )}
+      </span>
+    )
+  }
+
+  return (
+    <span className="inline-flex items-center justify-end gap-1">
+      {holding.shares == null ? (
+        <span className="text-destructive text-xs">not set</span>
+      ) : (
+        <span>
+          {formatShares(holding.shares)}
+          {unit && <span className="text-muted-foreground"> {unit}</span>}
+        </span>
+      )}
+      <Button
+        variant="ghost"
+        onClick={start}
+        disabled={busy}
+        aria-label={`Edit the amount of ${holding.ticker} held`}
+        className="px-1.5 py-1"
+      >
+        <Pencil size={12} aria-hidden="true" />
+      </Button>
+    </span>
+  )
+}
+
+function HoldingRow({
+  holding,
+  busy,
+  error,
+  onRemove,
+  onUpdateShares,
+  onSelectTicker,
+}: {
+  holding: Holding
+  busy: boolean
+  error: string | null
+  onRemove: (ticker: string) => void
+  onUpdateShares: (ticker: string, shares: number | null) => void
+  onSelectTicker: (ticker: string) => void
+}) {
+  const sig = holding.signal
+  const isExit = sig?.exit_signal ?? false
+  const headroom = exitHeadroom(holding)
+  const trading = isTrading(holding)
+
+  return (
+    <>
+      <tr className={cn('border-b border-border align-middle', isExit && 'bg-destructive/[0.06]')}>
+        <td className="py-2.5 pl-5">
+          <span className="flex items-center gap-2">
+            <TickerLink
+              ticker={holding.ticker}
+              onSelect={onSelectTicker}
+              className="font-mono text-sm font-semibold tracking-tight"
+            />
+            {isExit && (
+              <Badge tone="destructive">
+                <AlertTriangle size={10} aria-hidden="true" />
+                Exit
+              </Badge>
+            )}
+          </span>
+        </td>
+        <td className="py-2.5 text-right hidden sm:table-cell">
+          <AmountCell
+            holding={holding}
+            busy={busy}
+            onSave={(amount) => onUpdateShares(holding.ticker, amount)}
+          />
+        </td>
+        <td className="py-2.5 pl-4 text-right">
+          {formatMoney(holding.market_value, 2)}
+          {/* The amount, and its edit control, move under the value on a
+              phone, where the amount column is hidden. */}
+          <span className="block sm:hidden text-xs text-muted-foreground">
+            <AmountCell
+              holding={holding}
+              busy={busy}
+              onSave={(amount) => onUpdateShares(holding.ticker, amount)}
+            />
+          </span>
+        </td>
+        <td className="py-2.5 pl-4 text-right hidden md:table-cell">
+          <span className="inline-flex items-center gap-1.5 justify-end">
+            {trading && (
+              <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+                <span aria-hidden="true" className="size-1.5 rounded-full bg-positive" />
+                <span className="sr-only">live</span>
+              </span>
+            )}
+            {sig ? <DayChange pct={dayChangePct(holding)} live={isLive(holding)} /> : '—'}
+          </span>
+        </td>
+        <td className="py-2.5 pl-4 text-right">
+          {sig == null ? (
+            <span className="text-xs text-muted-foreground">no signal yet</span>
+          ) : headroom === null ? (
+            '—'
+          ) : isExit ? (
+            <span className="text-destructive font-medium">below</span>
+          ) : (
+            `${headroom.toFixed(1)}%`
+          )}
+        </td>
+        <td className="py-2 pr-5 pl-3 text-right">
           <Button
             variant="destructiveGhost"
             onClick={() => onRemove(holding.ticker)}
@@ -120,123 +207,152 @@ function HoldingRow({
             aria-label={`Remove ${holding.ticker} from holdings`}
             className="px-2"
           >
-            <Trash2 size={13} />
+            <Trash2 size={13} aria-hidden="true" />
           </Button>
-        </div>
-      </div>
-
-      {sig ? (
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-2 text-[11px] text-muted-foreground tnum">
-          <DayChange pct={dayChangePct(holding)} live={isLive(holding)} />
-          {headroom !== null && (
-            <span
-              className={cn(isExit && 'text-destructive font-medium')}
-              title="Percentage the close sits above the exit trigger level"
-            >
-              {isExit ? 'below trigger' : `${headroom.toFixed(1)}% above exit`}
-            </span>
-          )}
-        </div>
-      ) : (
-        <p className="mt-2 text-[11px] text-muted-foreground italic">
-          No signal yet — run the pipeline to compute one for this ticker.
-        </p>
+        </td>
+      </tr>
+      {error && (
+        <tr className="border-b border-border">
+          <td colSpan={6} className="px-5 pb-2.5 -mt-1 text-xs text-destructive" role="alert">
+            {holding.ticker}: {error}
+          </td>
+        </tr>
       )}
-    </div>
+    </>
   )
 }
 
 export function HoldingsPanel({
   holdings,
   loading,
+  error,
   busyTicker,
+  rowErrors,
+  addError,
   onAdd,
   onRemove,
   onUpdateShares,
   onSelectTicker,
-  addError,
+  onRetry,
 }: {
   holdings: Holding[]
   loading: boolean
+  error: string | null
   busyTicker: string | null
+  rowErrors: Record<string, string>
+  addError: string | null
   onAdd: (ticker: string, shares: number | null) => Promise<void>
   onRemove: (ticker: string) => void
   onUpdateShares: (ticker: string, shares: number | null) => void
-  onSelectTicker?: (ticker: string) => void
-  addError: string | null
+  onSelectTicker: (ticker: string) => void
+  onRetry: () => void
 }) {
-  // Exit-flagged holdings first — that's the whole point of the dashboard.
-  // Stable alphabetical within each group so rows don't shuffle on refresh.
+  // Exit-flagged holdings first, then alphabetical so rows don't shuffle
+  // on refresh.
   const sorted = [...holdings].sort((a, b) => {
     const ax = a.signal?.exit_signal ? 0 : 1
     const bx = b.signal?.exit_signal ? 0 : 1
     return ax - bx || a.ticker.localeCompare(b.ticker)
   })
 
-  const exitCount = holdings.filter((h) => h.signal?.exit_signal).length
-  // "Live" only when the market is actually open — outside session hours a
-  // quote is just the last close again, and labelling that live would
-  // suggest the number is still moving.
-  const openNow = holdings.some((h) => h.quote?.market_state === 'REGULAR')
-  const quoted = holdings.some((h) => h.quote?.price != null)
+  const quoted = holdings.filter((h) => h.quote?.price != null)
+  const trading = quoted.filter(isTrading)
+  const total = holdings.reduce((sum, h) => sum + (h.market_value ?? 0), 0)
+
+  // One holding in session used to mark the whole panel "Live" — gold
+  // futures at 21:00 ET made five closed equities read as moving. Live is
+  // per row now; the header only summarises.
+  const liveSummary =
+    quoted.length === 0 ? null : trading.length === 0 ? (
+      <LiveBadge live={false} />
+    ) : trading.length === quoted.length ? (
+      <LiveBadge live />
+    ) : (
+      <LiveBadge live label={`Live: ${trading.map((h) => h.ticker).join(', ')}`} />
+    )
 
   return (
-    <Card>
+    <Card className="mb-6" aria-labelledby="holdings-heading">
       <CardHeader
-        title="Your Holdings"
-        action={
-          quoted ? (
-            <Badge
-              tone={openNow ? 'entry' : 'muted'}
-              title={
-                openNow
-                  ? "Prices and day-change are live from Yahoo, refreshed when you hit Refresh"
-                  : 'Market is closed — these are the last session\'s final figures'
-              }
-            >
-              {openNow ? 'Live' : 'At last close'}
-            </Badge>
-          ) : undefined
-        }
+        id="holdings-heading"
+        title="Holdings"
         subtitle={
-          loading
+          loading && holdings.length === 0
             ? undefined
             : holdings.length === 0
               ? 'Nothing tracked yet'
-              : `${holdings.length} position${holdings.length === 1 ? '' : 's'}${
-                  exitCount > 0 ? ` · ${exitCount} flagged for exit` : ' · no exit signals'
-                }`
+              : `${holdings.length} position${holdings.length === 1 ? '' : 's'} · ${formatMoney(total)}`
+        }
+        action={
+          liveSummary && (
+            <>
+              {liveSummary}
+              <InfoTip label="live prices" align="end">
+                Values and day changes come from Yahoo when you refresh. A green dot marks a ticker
+                whose market is in its regular session right now; the rest show their last close.
+                Live prices change what a position is worth, never when it exits.
+              </InfoTip>
+            </>
+          )
         }
       />
 
-      <AddHoldingForm onAdd={onAdd} error={addError} />
-
-      {loading ? (
+      {loading && holdings.length === 0 ? (
         <div className="px-5 py-4 space-y-3">
           {[0, 1, 2].map((i) => (
-            <Skeleton key={i} className="h-8 w-full" />
+            <Skeleton key={i} className="h-7 w-full" />
           ))}
         </div>
+      ) : error ? (
+        <PanelError message={error} onRetry={onRetry} />
       ) : sorted.length === 0 ? (
         <EmptyState
-          icon={<Briefcase size={28} strokeWidth={1.5} />}
+          icon={<Briefcase size={24} strokeWidth={1.5} />}
           title="No holdings yet"
-          hint="Add a ticker above to track its exit signal. Enter the amount you hold in whatever unit the ticker is quoted in — shares for a stock or ETF, troy ounces for GC=F."
+          hint="Add what you own below to have its exit watched. Shares for a stock or ETF, troy ounces for GC=F."
         />
       ) : (
-        <div>
-          {sorted.map((h) => (
-            <HoldingRow
-              key={h.ticker}
-              holding={h}
-              onRemove={onRemove}
-              onUpdateShares={onUpdateShares}
-              onSelectTicker={onSelectTicker}
-              busy={busyTicker === h.ticker}
-            />
-          ))}
+        <div className="overflow-x-auto">
+          <table className="w-full text-[13px] tnum">
+            <caption className="sr-only">Your holdings, exits first</caption>
+            <thead className="text-xs text-muted-foreground">
+              <tr className="border-b border-border">
+                <th scope="col" className="py-2 pl-5 font-normal text-left">Ticker</th>
+                <th scope="col" className="py-2 font-normal text-right hidden sm:table-cell">Amount</th>
+                <th scope="col" className="py-2 pl-4 font-normal text-right">Value</th>
+                <th scope="col" className="py-2 pl-4 font-normal text-right hidden md:table-cell">Today</th>
+                <th scope="col" className="py-2 pl-4 font-normal text-right">
+                  <span className="inline-flex items-center gap-1">
+                    Above exit
+                    <InfoTip label="distance above exit" align="end">
+                      How far the last close sits above the 20-day low, as a percentage of the close.
+                      The exit fires when a close drops below that level.
+                    </InfoTip>
+                  </span>
+                </th>
+                <th scope="col" className="py-2 pr-5 font-normal">
+                  <span className="sr-only">Remove</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {sorted.map((h) => (
+                <HoldingRow
+                  key={h.ticker}
+                  holding={h}
+                  busy={busyTicker === h.ticker}
+                  error={rowErrors[h.ticker] ?? null}
+                  onRemove={onRemove}
+                  onUpdateShares={onUpdateShares}
+                  onSelectTicker={onSelectTicker}
+                />
+              ))}
+            </tbody>
+          </table>
         </div>
       )}
+
+      <AddHoldingForm onAdd={onAdd} error={addError} />
     </Card>
   )
 }

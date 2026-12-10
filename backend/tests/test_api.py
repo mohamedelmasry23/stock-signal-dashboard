@@ -32,6 +32,41 @@ def test_health_and_status(client):
     assert "signals_last_updated" in client.get("/api/status").json()
 
 
+def test_status_reports_the_session_and_how_much_the_last_run_reached(client, db):
+    """A partial run (many tickers failed to fetch) must not look identical
+    to a healthy one: rows the last run didn't touch keep their old stamp."""
+    from datetime import timedelta
+
+    from app.models import Holding, Universe
+
+    for t in ("AAA", "BBB", "CCC"):
+        db.add(Universe(ticker=t, asset_class="equity", active=True))
+    db.add(Holding(ticker="HELD"))  # held outside the universe: still scanned
+    db.commit()
+    add_signal(db, "AAA", close=10.0)
+    add_signal(db, "BBB", close=10.0)
+    stale = Signal(
+        ticker="CCC",
+        as_of_date=date(2026, 8, 3),
+        close=10.0,
+        updated_at=utcnow() - timedelta(days=6),
+    )
+    db.add(stale)
+    db.commit()
+
+    body = client.get("/api/status").json()
+
+    assert body["signals_as_of"] == "2026-08-11"
+    assert body["scanned_last_run"] == 2
+    assert body["scan_universe"] == 4
+
+
+def test_status_with_no_signals_reports_nothing_scanned(client):
+    body = client.get("/api/status").json()
+    assert body["signals_as_of"] is None
+    assert body["scanned_last_run"] is None
+
+
 def test_timestamps_carry_an_explicit_utc_offset(client, db):
     """Serialized bare, these would be read as local time by JavaScript's
     Date(), skewing every timestamp in the frontend by the UTC offset and

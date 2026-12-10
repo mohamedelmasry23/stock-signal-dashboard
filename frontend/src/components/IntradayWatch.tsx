@@ -1,235 +1,243 @@
-import { Activity, Radio } from 'lucide-react'
+import { Activity } from 'lucide-react'
 import type { Watch, WatchItem } from '../lib/api'
 import { absoluteTime, formatPrice, relativeTime } from '../lib/format'
+import { DayChange } from './DayChange'
 import { TickerLink } from './TickerLink'
-import { Badge, Card, CardHeader, EmptyState, Skeleton, cn } from './ui'
+import { Badge, Card, CardHeader, Disclosure, EmptyState, InfoTip, LiveBadge, PanelError, Skeleton } from './ui'
 
 /**
  * What is trading above its 55-day high right now — and nothing more.
  *
- * This panel is deliberately harder to act on than the one above it. It has
- * no Add button and no suggested position size, so it is structurally
- * incapable of starting a trade: the only affordance is a ticker that opens
- * a chart. That matters more than the prose, because it works on a reader
- * who never reads the prose.
+ * This panel is deliberately harder to act on than the orders above it. It
+ * has no Add button and no suggested size, so it is structurally incapable
+ * of starting a trade: the only affordance is a ticker that opens a chart.
+ * That matters more than the prose, because it works on a reader who never
+ * reads the prose.
  *
  * The reason is measured, not stylistic. Across 52,087 breakouts, 77.3%
  * crossed their level during the session rather than gapping through it,
  * and for those, entering at that day's close instead of the next open was
  * worth +0.04% — less than one side of costs. There is no measured edge in
  * acting early, so this reports and the pipeline decides.
+ *
+ * After the bell — when the dashboard is actually read — the list is mostly
+ * the same names as tonight's buys, so it collapses to one line.
  */
 
-function StrengthBar({ atrs, max }: { atrs: number; max: number }) {
-  // Deliberately not --chart-1, which EntryCandidates uses. The eye should
-  // read this panel as secondary to the measured one.
-  const pct = max > 0 ? Math.max(4, (atrs / max) * 100) : 4
-  return (
-    <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden" aria-hidden="true">
-      <div
-        className="h-full rounded-full bg-[var(--muted-foreground)] opacity-50 transition-[width] duration-500"
-        style={{ width: `${pct}%` }}
-      />
-    </div>
-  )
-}
-
-function WatchRow({
-  item,
-  max,
-  muted,
-  onSelectTicker,
-}: {
-  item: WatchItem
-  max: number
-  muted: boolean
-  onSelectTicker?: (ticker: string) => void
-}) {
+function WatchRow({ item, onSelectTicker }: { item: WatchItem; onSelectTicker: (t: string) => void }) {
   const above = item.atrs_above
   return (
-    <div className="px-5 py-3 border-b border-border last:border-b-0">
-      <div className="flex items-center justify-between gap-3 mb-2">
-        <div className="flex items-baseline gap-2.5 min-w-0 flex-wrap">
+    <tr className="border-b border-border last:border-b-0">
+      <td className="py-2 pl-5">
+        <span className="flex flex-wrap items-center gap-1.5">
           <TickerLink
             ticker={item.ticker}
             onSelect={onSelectTicker}
             className="font-mono text-sm font-semibold tracking-tight"
           />
-          <span className="text-xs text-muted-foreground tnum">{formatPrice(item.price)}</span>
-          {item.change_percent != null && (
-            <span
-              className={cn(
-                'text-[11px] tnum',
-                item.change_percent >= 0 ? 'text-positive' : 'text-destructive',
-              )}
-            >
-              {item.change_percent >= 0 ? '↑' : '↓'} {Math.abs(item.change_percent).toFixed(2)}%
-            </span>
-          )}
-          {/* Outline, never tone="entry" — that blue means a measured signal. */}
-          {item.gap_open && (
-            <Badge tone="outline" title="Opened already above the level rather than crossing during the session">
-              gapped
-            </Badge>
-          )}
+          {/* Outline, never tone="entry" — blue means a measured signal. */}
+          {item.gap_open && <Badge tone="outline">gapped</Badge>}
           {item.held && <Badge tone="muted">held</Badge>}
-          {item.already_flagged && (
-            <Badge tone="muted" title="The last pipeline run already flagged this as an entry signal">
-              already flagged
-            </Badge>
-          )}
-        </div>
-        <span className="text-xs text-muted-foreground tnum shrink-0" title="ATRs above the 55-day high">
-          {above == null ? '—' : `${above.toFixed(2)} ATR`}
+          {item.already_flagged && <Badge tone="muted">in buys</Badge>}
         </span>
-      </div>
-
-      {!muted && above != null && <StrengthBar atrs={above} max={max} />}
-
-      <p className="text-[11px] text-muted-foreground mt-2 tnum">
-        55-day high {formatPrice(item.level)} · needs to close above it to be flagged
-      </p>
-    </div>
+      </td>
+      <td className="py-2 text-right">{formatPrice(item.price)}</td>
+      <td className="py-2 pl-4 text-right hidden sm:table-cell">
+        <DayChange pct={item.change_percent} live />
+      </td>
+      <td className="py-2 pl-4 text-right text-muted-foreground hidden sm:table-cell">
+        {formatPrice(item.level)}
+      </td>
+      <td className="py-2 pl-4 pr-5 text-right">{above == null ? '—' : `${above.toFixed(2)} ATR`}</td>
+    </tr>
   )
 }
 
-function WatchNote({ aboveCount }: { aboveCount: number }) {
-  const broad = aboveCount > 100
+function WatchTable({ items, onSelectTicker }: { items: WatchItem[]; onSelectTicker: (t: string) => void }) {
   return (
-    <div className="mx-5 mb-4 rounded-lg border border-border bg-muted/40 px-4 py-3">
-      <p className="flex items-center gap-2 text-xs font-medium">
-        <Activity size={13} />
-        Live prices, not signals
-      </p>
-      <p className="text-[11px] text-muted-foreground mt-1 leading-relaxed">
-        These names are trading above the level a close would have to beat. That is all it means.
-        A name can appear at 11:00, fade, close below and never be flagged — that is correct, not a
-        miss.{' '}
-        <span className="text-foreground">
-          Nothing here is backtested. Across 52,087 breakouts, 77% crossed their level during the
-          session rather than gapping through, and for those, entering at that day's close instead
-          of the next open was worth +0.04% — less than one side of costs.
-        </span>{' '}
-        So there is no measured edge in acting early. The measured system is Entry Candidates above,
-        computed from completed closes; the pipeline decides after the bell.
-        {broad && (
-          <>
-            {' '}
-            {aboveCount} names above their 55-day high is a reading of the tape, not {aboveCount}{' '}
-            opportunities.
-          </>
-        )}
-      </p>
+    <div className="overflow-x-auto">
+      <table className="w-full text-[13px] tnum">
+        <caption className="sr-only">Tickers above their 55-day high at the last intraday scan</caption>
+        <thead className="text-xs text-muted-foreground">
+          <tr className="border-b border-border">
+            <th scope="col" className="py-2 pl-5 font-normal text-left">Ticker</th>
+            <th scope="col" className="py-2 font-normal text-right">Price</th>
+            <th scope="col" className="py-2 pl-4 font-normal text-right hidden sm:table-cell">Today</th>
+            <th scope="col" className="py-2 pl-4 font-normal text-right hidden sm:table-cell">55-day high</th>
+            <th scope="col" className="py-2 pl-4 pr-5 font-normal text-right">Above it</th>
+          </tr>
+        </thead>
+        <tbody>
+          {items.map((item) => (
+            <WatchRow key={item.ticker} item={item} onSelectTicker={onSelectTicker} />
+          ))}
+        </tbody>
+      </table>
     </div>
   )
 }
+
+const WHY_NOT_A_SIGNAL = (aboveCount: number) => (
+  <>
+    These names are trading above the level a close would have to beat. That is all it means: a name
+    can appear at 11:00, fade, close below and never be flagged, which is correct, not a miss.{' '}
+    <span className="text-foreground">
+      Nothing here is backtested. Across 52,087 breakouts, 77% crossed their level during the session,
+      and for those, entering at that day's close instead of the next open was worth +0.04%, less
+      than one side of costs.
+    </span>{' '}
+    So there is no measured edge in acting early; the pipeline decides after the bell.
+    {aboveCount > 100 && (
+      <>
+        {' '}
+        {aboveCount} names above their 55-day high is a reading of the tape, not {aboveCount}{' '}
+        opportunities.
+      </>
+    )}
+  </>
+)
 
 export function IntradayWatch({
   watch,
   loading,
+  error,
+  signalsAsOf,
   onSelectTicker,
+  onRetry,
 }: {
   watch: Watch | null
   loading: boolean
-  onSelectTicker?: (ticker: string) => void
+  error: string | null
+  /** Session the stored signals describe — tells us whether tonight's run
+   *  has already judged the names on this list. */
+  signalsAsOf: string | null
+  onSelectTicker: (ticker: string) => void
+  onRetry: () => void
 }) {
-  if (loading) {
+  const title = 'Above the 55-day high, intraday'
+
+  if (loading && !watch) {
     return (
-      <Card className="mt-6">
-        <CardHeader title="Above the 55-day high right now" />
-        <div className="px-5 py-4 space-y-4">
-          {[0, 1, 2].map((i) => (
-            <div key={i} className="space-y-2">
-              <Skeleton className="h-4 w-32" />
-              <Skeleton className="h-1.5 w-full" />
-            </div>
-          ))}
+      <Card>
+        <CardHeader title={title} />
+        <div className="px-5 py-4 space-y-3">
+          <Skeleton className="h-4 w-64" />
+        </div>
+      </Card>
+    )
+  }
+  if (error) {
+    return (
+      <Card>
+        <CardHeader title={title} />
+        <PanelError message={error} onRetry={onRetry} />
+      </Card>
+    )
+  }
+  if (!watch) return null
+
+  // Never present a scan from a previous session as if it were today's —
+  // not even dimmed.
+  const noScanToday = watch.scanned_at == null || !watch.current_session
+  const closed = !watch.market_open
+  const scanTime = watch.scanned_at
+    ? new Date(watch.scanned_at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
+    : null
+
+  const info = (
+    <InfoTip label="the intraday list" align="end">
+      Live prices from a scan that runs four times during the US session. Not a signal: nothing here
+      is backtested, and the panel has no Add button on purpose.
+    </InfoTip>
+  )
+
+  if (noScanToday) {
+    return (
+      <Card>
+        <CardHeader title={title} action={info} />
+        <EmptyState
+          icon={<Activity size={24} strokeWidth={1.5} />}
+          title="No scan yet today"
+          hint="The scan runs four times during the US session, from about 9:45 to 15:45 ET. Until the first one this stays empty rather than showing an earlier day's list."
+        />
+      </Card>
+    )
+  }
+
+  const flagged = watch.items.filter((i) => i.already_flagged).length
+  const judged = signalsAsOf != null && watch.session_date != null && signalsAsOf >= watch.session_date
+
+  const subtitle = [
+    `As of ${absoluteTime(watch.scanned_at)} · ${relativeTime(watch.scanned_at)}`,
+    watch.truncated ? `showing ${watch.items.length} of ${watch.above_count}` : null,
+    watch.fetched < watch.universe_size * 0.9 && watch.universe_size > 0
+      ? `only ${watch.fetched} of ${watch.universe_size} tickers fetched`
+      : null,
+  ]
+    .filter(Boolean)
+    .join(' · ')
+
+  // After the close: one line. The full list is a click away.
+  if (closed) {
+    const summary =
+      watch.items.length === 0
+        ? `${scanTime} scan: nothing above its 55-day high.`
+        : `${scanTime} scan: ${watch.above_count} above the 55-day high` +
+          (judged
+            ? ` · ${flagged} closed above it and ${flagged === 1 ? 'is' : 'are'} in tonight's buys.`
+            : ' · the pipeline decides after the close.')
+    return (
+      <Card>
+        <CardHeader
+          title={title}
+          action={
+            <>
+              <Badge tone="muted">Market closed</Badge>
+              {info}
+            </>
+          }
+        />
+        <div className="px-5 py-4">
+          <p className="text-[13px] tnum">{summary}</p>
+          {watch.items.length > 0 && (
+            <Disclosure
+              summary={`Show the ${watch.items.length}`}
+              className="mt-2"
+              bodyClassName="-mx-5 border-t border-border"
+            >
+              <WatchTable items={watch.items} onSelectTicker={onSelectTicker} />
+            </Disclosure>
+          )}
         </div>
       </Card>
     )
   }
 
-  if (!watch) return null
-
-  // Never present a scan from a previous session as if it were today's —
-  // not even dimmed. This used to also require an empty list, so a stored
-  // list from any earlier day stayed on screen: when the schedule silently
-  // stopped scanning, the panel showed a 17-day-old list as "Stale".
-  const neverScanned = watch.scanned_at == null
-  const wrongSession = !watch.current_session
-  const noScanToday = neverScanned || wrongSession
-
-  // Outside the session the last scan stays visible — it is the closest
-  // live read on the day the pipeline is about to judge — but rendered
-  // inert so it can't be mistaken for something still moving.
-  const muted = !watch.market_open || watch.stale
-
-  const max = watch.items.reduce((m, i) => Math.max(m, i.atrs_above ?? 0), 0)
-
-  const badge = noScanToday ? null : !watch.market_open ? (
-    <Badge tone="muted">Market closed</Badge>
-  ) : watch.stale ? (
-    <Badge tone="muted" title="The last scan is more than 45 minutes old">
-      Stale
-    </Badge>
-  ) : (
-    <Badge tone="outline" title="Live prices from the last intraday scan — not a signal">
-      <Radio size={10} />
-      Live · not a signal
-    </Badge>
-  )
-
-  const subtitle = noScanToday
-    ? undefined
-    : [
-        `As of ${absoluteTime(watch.scanned_at)} · ${relativeTime(watch.scanned_at)}`,
-        watch.truncated ? `showing ${watch.items.length} of ${watch.above_count}` : null,
-        watch.fetched < watch.universe_size * 0.9 && watch.universe_size > 0
-          ? `only ${watch.fetched} of ${watch.universe_size} tickers fetched`
-          : null,
-      ]
-        .filter(Boolean)
-        .join(' · ')
-
   return (
-    <Card className={cn('mt-6', muted && !noScanToday && 'opacity-70')}>
-      <CardHeader title="Above the 55-day high right now" subtitle={subtitle} action={badge} />
-
-      {noScanToday ? (
+    <Card>
+      <CardHeader
+        title={title}
+        subtitle={subtitle}
+        action={
+          <>
+            {watch.stale ? <Badge tone="muted">Scan over 45 min old</Badge> : <LiveBadge live label="Live · not a signal" />}
+            {info}
+          </>
+        }
+      />
+      {watch.items.length === 0 ? (
         <EmptyState
-          icon={<Activity size={28} strokeWidth={1.5} />}
-          title="No scan yet today"
-          hint="The intraday scan runs four times during the US session, from about 9:45 to 15:45 ET. Until today's first scan this panel stays empty rather than showing an earlier day's list."
-        />
-      ) : watch.items.length === 0 ? (
-        <EmptyState
-          icon={<Activity size={28} strokeWidth={1.5} />}
+          icon={<Activity size={24} strokeWidth={1.5} />}
           title="Nothing above its 55-day high"
-          hint="The common case — a median day has around 24 across the whole universe, and plenty have none at all."
+          hint="The common case: a median day has around 24 across the whole universe, and plenty have none."
         />
       ) : (
         <>
-          <div>
-            {watch.items.map((item) => (
-              <WatchRow
-                key={item.ticker}
-                item={item}
-                max={max}
-                muted={muted}
-                onSelectTicker={onSelectTicker}
-              />
-            ))}
-          </div>
-          <div className="pt-4">
-            <WatchNote aboveCount={watch.above_count} />
+          <WatchTable items={watch.items} onSelectTicker={onSelectTicker} />
+          <div className="px-5 py-3 border-t border-border">
+            <Disclosure summary="Why this isn't a signal">{WHY_NOT_A_SIGNAL(watch.above_count)}</Disclosure>
           </div>
         </>
-      )}
-
-      {!watch.market_open && !noScanToday && watch.items.length > 0 && (
-        <p className="px-5 pb-4 text-[11px] text-muted-foreground">
-          Market closed — this is the last look at today's session. The pipeline decides tonight.
-        </p>
       )}
     </Card>
   )

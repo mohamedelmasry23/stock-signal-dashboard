@@ -17,7 +17,10 @@
   --accent: oklch(0.94 0 0);
   --border: oklch(0.92 0 0);
   --radius: 0.5rem;
-  --chart-1: oklch(0.81 0.17 75.35);
+  /* Darker than the dark theme's amber: at L 0.81 the strength bars and
+     the strategy line sat at ~1.8:1 on white, under the 3:1 a graphic
+     needs. */
+  --chart-1: oklch(0.62 0.14 68);
   --chart-2: oklch(0.55 0.22 264.53);
   --chart-3: oklch(0.72 0 0);
   --chart-4: oklch(0.92 0 0);
@@ -31,7 +34,8 @@
   --background: oklch(0.99 0 0);
   --font-serif: Georgia, serif;
   --foreground: oklch(0 0 0);
-  --destructive: oklch(0.63 0.19 23.03);
+  /* L 0.63 measured 3.8:1 on white as small text; 0.53 clears 4.5:1. */
+  --destructive: oklch(0.53 0.2 25);
   /* The supplied palette has no green, and a gain needs to read as
      distinct from a loss. Lightness is tuned per theme for contrast
      against the background, matching how --destructive already differs
@@ -165,5 +169,36 @@
   /* Tabular figures keep price columns from jittering as values update. */
   .tnum {
     font-variant-numeric: tabular-nums;
+  }
+
+  /* The parts the browser draws by default, themed from the palette so they
+     belong to this page rather than to the browser. */
+  ::selection {
+    background: color-mix(in oklch, var(--chart-2) 28%, transparent);
+    color: var(--foreground);
+  }
+
+  html {
+    scrollbar-color: color-mix(in oklch, var(--muted-foreground) 45%, transparent) transparent;
+    accent-color: var(--chart-2);
+    caret-color: var(--chart-2);
+  }
+
+  :focus-visible {
+    outline-color: var(--ring);
+  }
+
+  /* No single word stranded on a paragraph's last line. */
+  p,
+  li {
+    text-wrap: pretty;
+  }
+
+  summary {
+    cursor: pointer;
+    list-style: none;
+  }
+  summary::-webkit-details-marker {
+    display: none;
   }
 }

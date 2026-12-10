@@ -29,41 +29,36 @@ shows a "Demo data" badge.
 
 ## Layout
 
-- **Header** — a time-of-day greeting with a matching icon, on the
-  browser's local clock: morning 03:00–11:59 (sunrise), afternoon
-  12:00–18:59 (sun), evening 19:00–02:59 (crescent moon). The evening band
-  wraps midnight, so `timeOfDayFor()` in `src/hooks/useGreeting.ts`
-  expresses it as the fall-through rather than a range comparison. The
-  band is re-checked every 30s so a dashboard left open overnight doesn't
-  keep saying "Good Afternoon" at 9pm. The name is the `USER_NAME`
-  constant in `Header.tsx` — change it before any public deploy, since a
-  demo shouldn't greet visitors by the owner's name.
+Three hash routes: `#/` (Today), `#/research`, `#/ticker/<SYMBOL>`.
 
-- **Exit alert** — a banner above everything when any held ticker has
-  closed below its 20-day Donchian low. Hidden entirely when there's
-  nothing to report; a permanent "0 exit signals" would train you to
-  ignore it.
-- **Account** — the equity figure driving every position-size suggestion,
-  with its source labelled (derived from holdings + cash, manually
-  overridden, or the fresh-install placeholder). Editing cash, risk %, or
-  the override takes effect immediately: the API computes sizing on read,
-  so no pipeline re-run is needed. Clearing the override field (or the
-  "Use derived" button) sends an explicit null, which is the only way back
-  to the derived figure.
-- **Your Holdings** — each row shows the session's move (green with an up
-  arrow, red with a down arrow, neutral and arrowless when exactly flat)
-  and how far the close sits above its exit trigger. The box on the right
-  is the position's **dollar value**; focusing it swaps to the amount held
-  so it stays editable, and blurring swaps back. Colour never carries the
-  meaning alone — the arrow and a screen-reader-only "up"/"down" say the
-  same thing, which matters for red-green colour vision deficiency.
-  Exit-flagged positions sort to the top with a red
-  treatment. Each row shows the close, the exit trigger level, and how
-  far above that trigger the position currently sits. Shares are
-  editable inline (Enter commits, Escape reverts).
-- **Entry Candidates** — top 10 by breakout strength, with a bar scaled
-  against the strongest candidate on screen rather than a fixed ceiling
-  (breakout strength has no natural upper bound).
+**Today** is built around one decision: what to sell and buy at the next open.
+
+- **Header** — page tabs, which close the signals describe, when the pipeline
+  ran, and how many tickers it reached (`517/517 scanned`; red below 95%).
+  A "No Dec 10 run yet" badge appears only when a trading session is missing,
+  judged by the NYSE calendar in `src/lib/market.ts` — append next year's
+  holidays there each December.
+- **Heading** — the verdict for the close ("Dec 9 close: no exits, 7
+  breakouts"), with the greeting as a quiet line above it.
+- **Account** — one line: equity, cash, risk per position. Edit opens the
+  inputs; bad values say why, saves show a tick.
+- **Orders for the next open** — sells (amount, value, the close vs. the exit
+  level), or an explicit "No sells" line; then buys as a sortable table with
+  size, unit and cost, checked against cash. Add pre-fills the suggested
+  amount.
+- **Holdings** — amount (shares or oz), value, today's move, distance above
+  the exit. Live is per row (green dot), because GC=F trades overnight.
+  Removing has an 8-second undo before anything is sent.
+- **Intraday** — the live scan during market hours; after the close it
+  collapses to one line.
+
+**Research** holds the backtest: neutral numbers with the gap to SPY in
+points, a log-scale equity chart, and the survivorship comparison lines
+behind a toggle.
+
+Each panel loads and fails on its own. Explanations live behind (i) buttons
+that work by tap and keyboard. Keys: `r` refresh, `/` add a holding, `j`/`k`
+step through buys, `Esc` back.
 
 ## Theming
 
@@ -88,8 +83,8 @@ shadcn setup:
 - Timestamps from the API carry an explicit `+00:00` offset. That's
   load-bearing — see the "Timestamps" section in `../backend/README.md`
   for why, and don't strip it.
-- The stale-data threshold lives in `src/lib/format.ts`
-  (`STALE_AFTER_HOURS`), set to 24h to match the daily pipeline cadence.
+- Staleness is judged against the trading calendar (`src/lib/market.ts`),
+  not a flat 24h, so weekends and holidays don't raise it.
 - A holding added for a ticker the pipeline hasn't scanned yet renders
   with a "No signal yet" note rather than blank cells. Note the backend
   doesn't validate that a ticker actually exists, so a typo lands here

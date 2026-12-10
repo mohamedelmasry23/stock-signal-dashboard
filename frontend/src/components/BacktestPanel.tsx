@@ -1,7 +1,10 @@
 import { AlertTriangle, FlaskConical } from 'lucide-react'
+import { useState } from 'react'
 import type { Backtest, BacktestRun, BacktestSummary } from '../lib/api'
+import { formatPoints } from '../lib/format'
+import { shortDay } from '../lib/market'
 import { EquityChart, type Overlay } from './EquityChart'
-import { Badge, Card, CardHeader, EmptyState, Skeleton, StatTile, cn } from './ui'
+import { Badge, Card, CardHeader, Disclosure, EmptyState, PanelError, Skeleton, StatTile } from './ui'
 
 function num(summary: BacktestSummary | null | undefined, key: string): number | null {
   const value = summary?.[key]
@@ -16,58 +19,78 @@ function fixed(value: number | null, digits = 2): string {
   return value === null ? '—' : value.toFixed(digits)
 }
 
-/** Green when the strategy beat the benchmark, red when it didn't. Same
- *  tokens as the holdings rows, so the colour means one thing across the
- *  whole dashboard.
- *
- *  `higherIsBetter` is false for metrics like volatility where a smaller
- *  number is the better outcome. Note max drawdown is higherIsBetter:
- *  both values are negative, so -32% beating -34% is a greater-than. */
-function verdictClass(strategy: number | null, benchmark: number | null, higherIsBetter: boolean) {
-  if (strategy === null || benchmark === null) return ''
-  const better = higherIsBetter ? strategy > benchmark : strategy < benchmark
-  return better ? 'text-positive' : 'text-destructive'
+/** Strategy minus benchmark, in percentage points. */
+function gapPts(strategy: number | null, benchmark: number | null): string {
+  return strategy === null || benchmark === null ? '—' : formatPoints((strategy - benchmark) * 100)
+}
+
+/**
+ * The universe a run traded, in words. The CLI stores it as a token list
+ * (`sp500_constituents,etfs`), which leaked onto the page verbatim.
+ */
+function universeLabel(universe: string): string {
+  const parts = universe
+    .replace(/^constituents:[^,]*/, 'sp500_constituents')
+    .split(',')
+    .map((token) => {
+      const t = token.trim()
+      if (t === 'sp500_constituents') return 'S&P 500 members at the time'
+      if (t === 'sp500') return "today's S&P 500"
+      const snap = t.match(/^sp500_(\d{4})$/)
+      if (snap) return `the S&P 500 as of ${snap[1]}`
+      if (t === 'etfs') return 'ETFs'
+      if (t === 'commodities') return 'commodities'
+      return t
+    })
+  const text = parts.join(' + ')
+  return text.charAt(0).toUpperCase() + text.slice(1)
+}
+
+function monthsBetween(fromIso: string, to = new Date()): number {
+  const from = new Date(`${fromIso}T12:00:00Z`)
+  return (to.getUTCFullYear() - from.getUTCFullYear()) * 12 + (to.getUTCMonth() - from.getUTCMonth())
 }
 
 function ComparisonTable({ run }: { run: BacktestRun }) {
   const s = run.summary
   const b = run.benchmark_summary
 
-  const rows: [string, string, number | null, number | null, boolean, string][] = [
-    ['Total return', 'total_return', num(s, 'total_return'), num(b, 'total_return'), true, 'pct'],
-    ['CAGR', 'cagr', num(s, 'cagr'), num(b, 'cagr'), true, 'pct'],
-    ['Max drawdown', 'max_drawdown', num(s, 'max_drawdown'), num(b, 'max_drawdown'), true, 'pct'],
-    ['Volatility', 'volatility', num(s, 'volatility'), num(b, 'volatility'), false, 'pct'],
-    ['Sharpe', 'sharpe', num(s, 'sharpe'), num(b, 'sharpe'), true, 'num'],
-    ['Sortino', 'sortino', num(s, 'sortino'), num(b, 'sortino'), true, 'num'],
+  // Values in plain ink. Red/green here used to mean "worse/better than
+  // SPY", so a +163.6% return printed red and a drawdown printed green —
+  // the opposite of what those colours mean everywhere else. The verdict is
+  // the difference column, stated as a number.
+  const rows: [string, number | null, number | null, 'pct' | 'num'][] = [
+    ['Total return', num(s, 'total_return'), num(b, 'total_return'), 'pct'],
+    ['Annual return (CAGR)', num(s, 'cagr'), num(b, 'cagr'), 'pct'],
+    ['Max drawdown', num(s, 'max_drawdown'), num(b, 'max_drawdown'), 'pct'],
+    ['Volatility', num(s, 'volatility'), num(b, 'volatility'), 'pct'],
+    ['Sharpe ratio', num(s, 'sharpe'), num(b, 'sharpe'), 'num'],
+    ['Sortino ratio', num(s, 'sortino'), num(b, 'sortino'), 'num'],
   ]
 
   return (
     <div className="overflow-x-auto">
-      <table className="w-full text-xs tnum">
+      <table className="w-full text-[13px] tnum">
         <thead>
-          <tr className="text-muted-foreground text-[11px]">
-            <th className="text-left font-normal py-1.5">Metric</th>
-            <th className="text-right font-normal py-1.5">Strategy</th>
-            <th className="text-right font-normal py-1.5">SPY buy &amp; hold</th>
+          <tr className="text-muted-foreground text-xs">
+            <th scope="col" className="text-left font-normal py-2">Metric</th>
+            <th scope="col" className="text-right font-normal py-2">Strategy</th>
+            <th scope="col" className="text-right font-normal py-2 pl-3">SPY</th>
+            <th scope="col" className="text-right font-normal py-2 pl-3">Difference</th>
           </tr>
         </thead>
         <tbody>
-          {rows.map(([label, key, strat, bench, higherIsBetter, fmt]) => (
-            <tr key={key} className="border-t border-border">
-              <td className="py-1.5 text-muted-foreground">{label}</td>
-              <td
-                className={cn(
-                  'py-1.5 text-right font-medium',
-                  // Volatility isn't better or worse on its own — it's
-                  // context for the return, so it gets no verdict colour.
-                  key !== 'volatility' && verdictClass(strat, bench, higherIsBetter),
-                )}
-              >
-                {fmt === 'pct' ? pct(strat) : fixed(strat)}
-              </td>
-              <td className="py-1.5 text-right text-muted-foreground">
-                {fmt === 'pct' ? pct(bench) : fixed(bench)}
+          {rows.map(([label, strat, bench, fmt]) => (
+            <tr key={label} className="border-t border-border">
+              <th scope="row" className="py-2 text-left font-normal text-muted-foreground">{label}</th>
+              <td className="py-2 text-right font-medium">{fmt === 'pct' ? pct(strat) : fixed(strat)}</td>
+              <td className="py-2 pl-3 text-right text-muted-foreground">{fmt === 'pct' ? pct(bench) : fixed(bench)}</td>
+              <td className="py-2 pl-3 text-right text-muted-foreground">
+                {fmt === 'pct'
+                  ? gapPts(strat, bench)
+                  : strat === null || bench === null
+                    ? '—'
+                    : `${strat - bench >= 0 ? '+' : '−'}${Math.abs(strat - bench).toFixed(2)}`}
               </td>
             </tr>
           ))}
@@ -77,41 +100,28 @@ function ComparisonTable({ run }: { run: BacktestRun }) {
   )
 }
 
-/** One column of the variant table: the same strategy under a different
- *  rule, labelled by what that rule is. */
 interface Variant {
   label: string
   run: BacktestRun
 }
 
-/**
- * The same metrics for each variant, side by side.
- *
- * Takes a list rather than two named props so that a third rule — a
- * different exit, a different fill — is a data change here rather than
- * another rewrite of this table. Note it does NOT generalise the heading
- * above the call site, which is a two-variant sentence; adding a variant
- * still has to say what the comparison is now about.
- */
 function VariantComparison({ variants }: { variants: Variant[] }) {
-  // Each row reads its own cell out of a run, so adding a column can't
-  // leave a row half-filled the way parallel value arrays could.
   const rows: [string, (run: BacktestRun) => string][] = [
     ['Total return', (r) => pct(num(r.summary, 'total_return'))],
     ['Max drawdown', (r) => pct(num(r.summary, 'max_drawdown'))],
-    ['Sharpe', (r) => fixed(num(r.summary, 'sharpe'))],
-    ['Losses worse than 1R', (r) => pct(num(r.summary, 'pct_losses_worse_than_1r'))],
+    ['Sharpe ratio', (r) => fixed(num(r.summary, 'sharpe'))],
+    ['Losses bigger than the risk sized for', (r) => pct(num(r.summary, 'pct_losses_worse_than_1r'))],
     ['Trades', (r) => String(num(r.summary, 'n_trades') ?? '—')],
   ]
 
   return (
     <div className="overflow-x-auto">
-      <table className="w-full text-xs tnum">
+      <table className="w-full text-[13px] tnum">
         <thead>
-          <tr className="text-muted-foreground text-[11px]">
-            <th className="text-left font-normal py-1.5">Metric</th>
+          <tr className="text-muted-foreground text-xs">
+            <th scope="col" className="text-left font-normal py-2">Metric</th>
             {variants.map((v) => (
-              <th key={v.label} className="text-right font-normal py-1.5">
+              <th scope="col" key={v.label} className="text-right font-normal py-2 pl-3">
                 {v.label}
               </th>
             ))}
@@ -120,9 +130,9 @@ function VariantComparison({ variants }: { variants: Variant[] }) {
         <tbody>
           {rows.map(([label, cell]) => (
             <tr key={label} className="border-t border-border">
-              <td className="py-1.5 text-muted-foreground">{label}</td>
+              <th scope="row" className="py-2 text-left font-normal text-muted-foreground">{label}</th>
               {variants.map((v) => (
-                <td key={v.label} className="py-1.5 text-right font-medium">
+                <td key={v.label} className="py-2 pl-3 text-right font-medium">
                   {cell(v.run)}
                 </td>
               ))}
@@ -134,8 +144,6 @@ function VariantComparison({ variants }: { variants: Variant[] }) {
   )
 }
 
-/** The snapshot year, read from the universe label the backtest CLI
- *  stored (`sp500_2016,etfs`), falling back to the run's own start. */
 function snapshotYear(run: BacktestRun): string {
   return run.universe.match(/sp500_(\d{4})/)?.[1] ?? run.start_date.slice(0, 4)
 }
@@ -144,13 +152,8 @@ function Figure({ children }: { children: string }) {
   return <span className="text-foreground font-medium tnum">{children}</span>
 }
 
-/**
- * What the chart above is actually saying, in prose.
- *
- * Figures are read from the runs rather than written into the text: a
- * caption quoting a number the chart no longer shows is worse than no
- * caption, and these are regenerated every time a backtest is re-run.
- */
+/** The long explanation of the comparison lines, folded behind a summary.
+ *  Figures are read from the runs, never written into the text. */
 function ChartNote({
   run,
   pointInTime,
@@ -163,85 +166,94 @@ function ChartNote({
   const strategy = pct(num(run.summary, 'total_return'), 0)
   const benchmark = pct(num(run.benchmark_summary, 'total_return'), 0)
 
-  return (
-    <div className="mt-3 rounded-lg border border-border bg-muted/40 px-4 py-3">
-      <p className="text-xs font-medium">Reading this chart</p>
-      <p className="text-[11px] text-muted-foreground mt-1 leading-relaxed">
-        Every line starts at 100 — $100 invested on the first day, compounded by that series' own
-        returns — so their shapes stay comparable even though the runs differ.{' '}
-        {currentList ? (
-          <>
-            The gold lines are all the <em>same</em> strategy; the only difference is which companies
-            it was allowed to buy. The bold line — the one the figures above describe — trades each
-            company only while it was actually in the S&amp;P 500, the only one of them a person
-            could really have traded. It ended at <Figure>{strategy}</Figure> against buy &amp;
-            hold's <Figure>{benchmark}</Figure>. The dashed line uses today's list for the whole
-            decade (<Figure>{pct(num(currentList.summary, 'total_return'), 0)}</Figure>). S&amp;P
-            adds companies after they have already soared, so that line could buy future members
-            before they joined — most of its gain comes from that head start, which is why it runs
-            away late on.{' '}
-            {pointInTime && (
-              <>
-                The dotted line freezes the list as it stood in {snapshotYear(pointInTime)} (
-                <Figure>{pct(num(pointInTime.summary, 'total_return'), 0)}</Figure>), so it kept
-                trading companies after S&amp;P dropped them
-                {pointInTime.start_date < '2021-01-01'
-                  ? " — the spike in early 2021 is GameStop's squeeze, years after it left the index"
-                  : ''}
-                .{' '}
-              </>
-            )}
-            Even the bold line leans optimistic: free price data is missing for many companies that
-            were later removed, and those were disproportionately the failures.
-          </>
-        ) : pointInTime ? (
-          <>
-            The solid and dashed lines are the <em>same</em> strategy over two different universes:
-            today's index membership (<Figure>{strategy}</Figure>) and the S&amp;P 500 frozen as it
-            stood in {snapshotYear(pointInTime)} (
-            <Figure>{pct(num(pointInTime.summary, 'total_return'), 0)}</Figure>). Neither is the list
-            a person could have traded at the time — today's could buy future members before they
-            joined, the {snapshotYear(pointInTime)} one kept companies after they left — so the gap
-            shows how much the choice of list matters, not where the truth lies. Buy &amp; hold
-            returned <Figure>{benchmark}</Figure>.
-          </>
-        ) : (
-          <>
-            The strategy ended at <Figure>{strategy}</Figure> against <Figure>{benchmark}</Figure>{' '}
-            for buy &amp; hold. Steepness is return and depth is drawdown — the long
-            flat-to-falling stretches are what holding this system through a bad year actually
-            feels like.
-          </>
-        )}
+  if (!currentList && !pointInTime) {
+    return (
+      <p className="mt-3 max-w-prose text-[13px] leading-relaxed text-muted-foreground">
+        The strategy ended at <Figure>{strategy}</Figure> against <Figure>{benchmark}</Figure> for buy
+        &amp; hold. Steepness is return and depth is drawdown; the long flat stretches are what holding
+        this system through a bad year feels like.
       </p>
-    </div>
+    )
+  }
+
+  return (
+    <Disclosure summary="Why the comparison lines differ" className="mt-3">
+      {currentList ? (
+        <>
+          The gold lines are all the <em>same</em> strategy; the only difference is which companies it
+          was allowed to buy. The solid line, the one the figures above describe, trades each company
+          only while it was actually in the S&amp;P 500, the only one a person could really have
+          traded. It ended at <Figure>{strategy}</Figure> against buy &amp; hold's{' '}
+          <Figure>{benchmark}</Figure>. The dashed line uses today's list for the whole decade (
+          <Figure>{pct(num(currentList.summary, 'total_return'), 0)}</Figure>). S&amp;P adds companies
+          after they have already soared, so that line could buy future members before they joined;
+          most of its gain is that head start.{' '}
+          {pointInTime && (
+            <>
+              The dotted line freezes the list as it stood in {snapshotYear(pointInTime)} (
+              <Figure>{pct(num(pointInTime.summary, 'total_return'), 0)}</Figure>), so it kept trading
+              companies after S&amp;P dropped them
+              {pointInTime.start_date < '2021-01-01'
+                ? "; the spike in early 2021 is GameStop's squeeze, years after it left the index"
+                : ''}
+              .{' '}
+            </>
+          )}
+          Even the solid line leans optimistic: free price data is missing for many companies that were
+          later removed, and those were disproportionately the failures.
+        </>
+      ) : (
+        pointInTime && (
+          <>
+            The solid and dashed lines are the <em>same</em> strategy over two universes: today's index
+            membership (<Figure>{strategy}</Figure>) and the S&amp;P 500 frozen as it stood in{' '}
+            {snapshotYear(pointInTime)} (<Figure>{pct(num(pointInTime.summary, 'total_return'), 0)}</Figure>).
+            Neither is the list a person could have traded at the time, so the gap shows how much the
+            choice of list matters, not where the truth lies. Buy &amp; hold returned{' '}
+            <Figure>{benchmark}</Figure>.
+          </>
+        )
+      )}
+    </Disclosure>
   )
 }
 
 export function BacktestPanel({
   backtest,
   loading,
+  error,
+  onRetry,
 }: {
   backtest: Backtest | null
   loading: boolean
+  error: string | null
+  onRetry: () => void
 }) {
-  if (loading) {
+  const [showComparison, setShowComparison] = useState(false)
+
+  if (loading && !backtest) {
     return (
-      <Card className="mt-6">
+      <Card>
         <CardHeader title="Backtest" />
         <div className="px-5 py-4 space-y-3">
           <Skeleton className="h-6 w-56" />
-          <Skeleton className="h-40 w-full" />
+          <Skeleton className="h-56 w-full" />
         </div>
+      </Card>
+    )
+  }
+
+  if (error) {
+    return (
+      <Card>
+        <CardHeader title="Backtest" />
+        <PanelError message={error} onRetry={onRetry} />
       </Card>
     )
   }
 
   const run = backtest?.faithful ?? backtest?.atr_stop ?? null
 
-  // Declared as a list so a third rule slots in here rather than in the
-  // table. `point_in_time` is deliberately NOT one of these: it differs in
-  // universe, not in rules, and is drawn as an overlay on the chart above.
   const variants: Variant[] = [
     { label: 'As built (no stop)', run: backtest?.faithful },
     { label: 'With 2×ATR stop', run: backtest?.atr_stop },
@@ -249,20 +261,19 @@ export function BacktestPanel({
 
   if (!run) {
     return (
-      <Card className="mt-6">
+      <Card>
         <CardHeader title="Backtest" subtitle="Has this strategy ever actually worked?" />
         <EmptyState
-          icon={<FlaskConical size={28} strokeWidth={1.5} />}
+          icon={<FlaskConical size={24} strokeWidth={1.5} />}
           title="No backtest has been run"
           hint={
             <>
               Run{' '}
-              <code className="font-mono">
-                python3 -m app.backtest --universe
-                constituents:data/universes/sp500_constituents.csv,etfs --both-variants --save
+              <code className="font-mono text-xs">
+                python3 -m app.backtest --universe constituents:data/universes/sp500_constituents.csv,etfs
+                --both-variants --save
               </code>{' '}
-              from the backend folder to simulate this strategy over historical prices and populate
-              this panel.
+              from the backend folder to simulate this strategy over historical prices.
             </>
           }
         />
@@ -271,86 +282,111 @@ export function BacktestPanel({
   }
 
   // The other-universe curves are only worth drawing beside a run they
-  // differ from in exactly one way — the universe. Against the ATR-stop
-  // variant, or against a commodities run, two things would have changed
-  // at once and the gap between the lines would no longer mean survivorship
-  // bias.
+  // differ from in exactly one way — the universe.
   const comparable = run === backtest?.faithful && run.universe.includes('sp500')
-  const pointInTime = comparable ? backtest?.point_in_time ?? null : null
-  // Present only when the headline IS the members-at-the-time run (the API
-  // decides that). The two lists that could not actually have been traded
-  // then sit behind it: dashed (today's) and dotted (the snapshot).
-  const currentList = comparable ? backtest?.current_list ?? null : null
+  const pointInTime = comparable ? (backtest?.point_in_time ?? null) : null
+  const currentList = comparable ? (backtest?.current_list ?? null) : null
+  const hasComparison = currentList != null || pointInTime != null
 
-  const overlays: Overlay[] = [
-    ...(currentList
-      ? [{ label: "Today's list", points: currentList.equity, width: 1.5, opacity: 0.75, dash: '5 3' }]
-      : []),
-    ...(pointInTime
-      ? [
-          {
-            label: `${snapshotYear(pointInTime)} list`,
-            points: pointInTime.equity,
-            ...(currentList ? { dash: '1.5 3', opacity: 0.75 } : {}),
-          },
-        ]
-      : []),
-  ]
+  // The survivorship lines are the ones that couldn't have been traded, and
+  // the dashed one runs away late and sets the whole scale. Off by default.
+  const overlays: Overlay[] = showComparison
+    ? [
+        ...(currentList
+          ? [{ label: "Today's list", points: currentList.equity, width: 1.5, opacity: 0.75, dash: '5 3' }]
+          : []),
+        ...(pointInTime
+          ? [
+              {
+                label: `${snapshotYear(pointInTime)} list`,
+                points: pointInTime.equity,
+                ...(currentList ? { dash: '1.5 3', opacity: 0.75 } : {}),
+              },
+            ]
+          : []),
+      ]
+    : []
 
   const s = run.summary
+  const b = run.benchmark_summary
   const totalReturn = num(s, 'total_return')
-  const benchReturn = num(run.benchmark_summary, 'total_return')
+  const benchReturn = num(b, 'total_return')
   const beat = totalReturn !== null && benchReturn !== null && totalReturn > benchReturn
+  const age = monthsBetween(run.end_date)
 
   return (
-    <Card className="mt-6">
+    <Card>
       <CardHeader
-        title={
-          <span className="flex items-center gap-2">
-            <FlaskConical size={14} />
-            Backtest
-          </span>
+        title="Backtest"
+        subtitle={
+          <>
+            {universeLabel(run.universe)} · {shortDay(run.start_date)}, {run.start_date.slice(0, 4)} to{' '}
+            {shortDay(run.end_date)}, {run.end_date.slice(0, 4)}
+            {age >= 1 && (
+              <span className={age >= 3 ? 'text-destructive' : undefined}>
+                {' '}
+                · data ends {age} month{age === 1 ? '' : 's'} ago
+              </span>
+            )}
+          </>
         }
-        subtitle={`${run.universe} · ${run.start_date} to ${run.end_date}`}
         action={
-          <Badge tone={beat ? 'entry' : 'muted'}>
-            {beat ? 'Beat SPY' : 'Trailed SPY'}
-          </Badge>
+          totalReturn !== null && benchReturn !== null && (
+            <Badge tone="outline">
+              {beat ? 'Beat' : 'Trailed'} SPY by {formatPoints(Math.abs(totalReturn - benchReturn) * 100).replace(/^[+−]/, '')}
+            </Badge>
+          )
         }
       />
 
-      <div className="px-5 py-4">
-        <div className="flex flex-wrap gap-x-8 gap-y-4 mb-5">
+      <div className="px-5 py-5">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-x-6 gap-y-5 mb-6">
           <StatTile
             label="Total return"
             value={pct(totalReturn)}
-            sub={`SPY ${pct(benchReturn)}`}
-            tone={verdictClass(totalReturn, benchReturn, true)}
+            sub={`SPY ${pct(benchReturn)} · ${gapPts(totalReturn, benchReturn)}`}
           />
           <StatTile
-            label="CAGR"
+            label="Annual return"
             value={pct(num(s, 'cagr'))}
-            sub={`SPY ${pct(num(run.benchmark_summary, 'cagr'))}`}
+            sub={`SPY ${pct(num(b, 'cagr'))}`}
           />
           <StatTile
             label="Max drawdown"
             value={pct(num(s, 'max_drawdown'))}
             sub={`${num(s, 'longest_underwater_days') ?? '—'} days underwater`}
-            title="The worst peak-to-trough fall, and how long it took to get back. The second number is what actually makes people abandon a system."
+            info="The worst peak-to-trough fall, and how long it took to get back. The second number is what actually makes people abandon a system."
           />
-          <StatTile label="Sharpe" value={fixed(num(s, 'sharpe'))} sub={`SPY ${fixed(num(run.benchmark_summary, 'sharpe'))}`} />
+          <StatTile
+            label="Sharpe ratio"
+            value={fixed(num(s, 'sharpe'))}
+            sub={`SPY ${fixed(num(b, 'sharpe'))}`}
+            info="Return per unit of volatility, compared with SPY over the same years. Higher is better."
+          />
           <StatTile
             label="Win rate"
             value={pct(num(s, 'win_rate'))}
-            sub={`${num(s, 'n_trades') ?? 0} trades · PF ${fixed(num(s, 'profit_factor'))}`}
-            title="Trend systems win less than half the time by design — the profit factor is what matters, not the win rate."
+            sub={`${num(s, 'n_trades') ?? 0} trades · profit factor ${fixed(num(s, 'profit_factor'))}`}
+            info="Trend systems win less than half the time by design. Profit factor (gross wins ÷ gross losses) is what matters: above 1 makes money."
           />
           <StatTile
             label="Time in market"
             value={pct(num(s, 'time_in_market'))}
-            sub={`avg exposure ${pct(num(s, 'avg_gross_exposure'))}`}
+            sub={`average exposure ${pct(num(s, 'avg_gross_exposure'))}`}
           />
         </div>
+
+        {hasComparison && (
+          <label className="mb-3 flex items-center gap-2 text-xs text-muted-foreground cursor-pointer w-fit pointer-coarse:min-h-11">
+            <input
+              type="checkbox"
+              checked={showComparison}
+              onChange={(e) => setShowComparison(e.target.checked)}
+              className="size-3.5"
+            />
+            Also draw the lists that couldn't have been traded
+          </label>
+        )}
 
         <EquityChart
           points={run.equity}
@@ -360,45 +396,41 @@ export function BacktestPanel({
         />
         <ChartNote run={run} pointInTime={pointInTime} currentList={currentList} />
 
-        <div className="grid gap-6 lg:grid-cols-2 mt-6">
-          <div>
-            <h3 className="text-xs font-semibold mb-1">vs buy &amp; hold</h3>
+        <div className="grid gap-8 lg:grid-cols-2 mt-8">
+          <section>
+            <h3 className="text-[15px] font-semibold tracking-tight mb-1">Against buy &amp; hold</h3>
             <ComparisonTable run={run} />
-          </div>
+          </section>
           {variants.length >= 2 && (
-            <div>
-              <h3 className="text-xs font-semibold mb-1">What the missing stop-loss costs</h3>
+            <section>
+              <h3 className="text-[15px] font-semibold tracking-tight mb-1">What the missing stop-loss costs</h3>
               <VariantComparison variants={variants} />
-            </div>
+            </section>
           )}
         </div>
 
-        <div className="mt-5 rounded-lg border border-destructive/30 bg-destructive/[0.06] px-4 py-3">
-          <p className="flex items-center gap-2 text-xs font-medium">
-            <AlertTriangle size={13} className="text-destructive" />
+        <section className="mt-8">
+          <h3 className="flex items-center gap-2 text-[15px] font-semibold tracking-tight">
+            <AlertTriangle size={14} className="text-destructive" aria-hidden="true" />
             Risk model reality check
-          </p>
-          <p className="text-[11px] text-muted-foreground mt-1 leading-relaxed">
-            <span className="text-foreground font-medium tnum">
-              {pct(num(s, 'pct_losses_worse_than_1r'))}
-            </span>{' '}
-            of losing trades lost more than the {pct(num(s, 'risk_fraction') ?? 0.01, 0)} they were
-            sized to risk, the worst losing{' '}
-            <span className="text-foreground font-medium tnum">
-              {fixed(num(s, 'worst_loss_r'))}×
-            </span>{' '}
-            its intended risk. Position sizing assumes a stop the strategy doesn't place — the only
-            exit is the Donchian breakdown, so a gap
+          </h3>
+          <p className="max-w-prose text-[13px] text-muted-foreground mt-1.5 leading-relaxed">
+            <Figure>{pct(num(s, 'pct_losses_worse_than_1r'))}</Figure> of losing trades lost more than the{' '}
+            {pct(num(s, 'risk_fraction') ?? 0.01, 0)} they were sized to risk; the worst lost{' '}
+            <Figure>{`${fixed(num(s, 'worst_loss_r'))}×`}</Figure> its intended risk. Position sizing
+            assumes a stop the strategy doesn't place: the only exit is the Donchian breakdown, so a gap
             through it costs whatever it costs.
           </p>
-        </div>
+        </section>
 
         {backtest && backtest.caveats.length > 0 && (
-          <ul className="mt-4 space-y-1 text-[11px] text-muted-foreground leading-relaxed">
-            {backtest.caveats.map((caveat) => (
-              <li key={caveat}>· {caveat}</li>
-            ))}
-          </ul>
+          <Disclosure summary={`Caveats (${backtest.caveats.length})`} className="mt-6">
+            <ul className="space-y-1.5 list-disc pl-4">
+              {backtest.caveats.map((caveat) => (
+                <li key={caveat}>{caveat}</li>
+              ))}
+            </ul>
+          </Disclosure>
         )}
       </div>
     </Card>

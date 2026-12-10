@@ -254,6 +254,12 @@ class TickerDetailOut(BaseModel):
 class StatusOut(BaseModel):
     demo_mode: bool
     signals_last_updated: Optional[UtcDateTime] = None
+    # The newest completed session the signals describe.
+    signals_as_of: Optional[date] = None
+    # Tickers the last pipeline run computed, against everything it should
+    # have: the scan universe plus any holding outside it.
+    scanned_last_run: Optional[int] = None
+    scan_universe: int = 0
 
 
 class AccountOut(BaseModel):

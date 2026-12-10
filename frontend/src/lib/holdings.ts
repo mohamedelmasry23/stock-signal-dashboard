@@ -36,3 +36,10 @@ export function dayChangePct(h: PricedHolding): number | null {
 export function isLive(h: PricedHolding): boolean {
   return h.quote?.price != null
 }
+
+/** Whether this ticker's own market is in its regular session right now.
+ *  Per ticker, not per panel: GC=F trades nearly around the clock, so at
+ *  21:00 ET it is live while every equity beside it is at its last close. */
+export function isTrading(h: { quote: Quote | null }): boolean {
+  return h.quote?.market_state === 'REGULAR'
+}

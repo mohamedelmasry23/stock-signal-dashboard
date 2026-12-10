@@ -1,0 +1,461 @@
+import { ArrowDown, ArrowUp, CheckCircle2, TrendingUp } from 'lucide-react'
+import { useMemo, useState } from 'react'
+import type { Account, EntryCandidate, Holding } from '../lib/api'
+import { formatAmount, formatMoney, formatPrice } from '../lib/format'
+import { nextSession, shortDay, weekdayDay } from '../lib/market'
+import { AddAmount } from './AddAmount'
+import { TickerLink } from './TickerLink'
+import { Badge, Button, Card, CardHeader, EmptyState, InfoTip, PanelError, Skeleton, cn } from './ui'
+
+/**
+ * Tomorrow's orders: what the last close says to sell and to buy at the
+ * next open, how much, what it costs, and whether the cash is there.
+ *
+ * This is the page's reason to exist, so it's one panel rather than an exit
+ * banner, an entry list and an account card you had to add up in your head.
+ * The fill rule is the backtest's: signals from a completed close, filled at
+ * the next session's open.
+ */
+
+type SortKey = 'strength' | 'cost' | 'ticker'
+
+function cost(c: EntryCandidate): number | null {
+  return c.suggested_shares != null ? c.suggested_shares * c.close : null
+}
+
+function headroomPct(h: Holding): number | null {
+  const s = h.signal
+  if (!s?.close || s.donchian_low == null || s.close <= 0) return null
+  return ((s.close - s.donchian_low) / s.close) * 100
+}
+
+function SellLines({
+  holdings,
+  onSelectTicker,
+}: {
+  holdings: Holding[]
+  onSelectTicker: (ticker: string) => void
+}) {
+  const exits = holdings.filter((h) => h.signal?.exit_signal)
+
+  if (holdings.length === 0) {
+    return (
+      <p className="px-5 py-4 text-[13px] text-muted-foreground">
+        Nothing held, so nothing to sell. Add what you own under Holdings to have its exit watched.
+      </p>
+    )
+  }
+
+  if (exits.length === 0) {
+    // The quiet day is the common one, and it deserves a sentence of its own
+    // rather than the absence of a banner: relief should be stated, not
+    // inferred.
+    const closest = holdings
+      .map((h) => ({ h, pct: headroomPct(h) }))
+      .filter((x): x is { h: Holding; pct: number } => x.pct != null)
+      .sort((a, b) => a.pct - b.pct)[0]
+    return (
+      <div className="flex items-start gap-2.5 px-5 py-4 text-[13px]">
+        <CheckCircle2 size={16} className="text-positive mt-0.5 shrink-0" aria-hidden="true" />
+        <p>
+          <span className="font-medium">No sells.</span>{' '}
+          <span className="text-muted-foreground">
+            All {holdings.length} holding{holdings.length === 1 ? '' : 's'} closed above their 20-day
+            low.
+            {closest && (
+              <>
+                {' '}
+                Closest to its exit:{' '}
+                <TickerLink
+                  ticker={closest.h.ticker}
+                  onSelect={onSelectTicker}
+                  className="font-mono font-medium text-foreground"
+                />{' '}
+                at <span className="tnum">{closest.pct.toFixed(1)}%</span> above.
+              </>
+            )}
+          </span>
+        </p>
+      </div>
+    )
+  }
+
+  return (
+    <div role="alert" className="bg-destructive/[0.06] border-b border-destructive/25">
+      <p className="px-5 pt-4 text-[13px] font-medium text-destructive">
+        Sell {exits.length} position{exits.length === 1 ? '' : 's'} at the open
+      </p>
+      <ul className="px-5 pb-4 pt-2 space-y-2">
+        {exits.map((h) => {
+          const s = h.signal!
+          return (
+            <li key={h.ticker} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-[13px] tnum">
+              <Badge tone="destructive">Sell</Badge>
+              <TickerLink
+                ticker={h.ticker}
+                onSelect={onSelectTicker}
+                className="font-mono text-sm font-semibold"
+              />
+              <span className="font-medium">
+                {h.shares != null ? formatAmount(h.shares, h.ticker) : 'all (amount not recorded)'}
+              </span>
+              {h.market_value != null && (
+                <span className="text-muted-foreground">~{formatMoney(h.market_value)}</span>
+              )}
+              <span className="text-muted-foreground basis-full sm:basis-auto">
+                closed {formatPrice(s.close)}, below its exit level {formatPrice(s.donchian_low)}
+                {s.as_of_date ? ` on ${shortDay(s.as_of_date)}` : ''}
+              </span>
+            </li>
+          )
+        })}
+      </ul>
+    </div>
+  )
+}
+
+function SortHeader({
+  label,
+  sortKey,
+  sort,
+  onSort,
+  className,
+}: {
+  label: string
+  sortKey: SortKey
+  sort: SortKey
+  onSort: (key: SortKey) => void
+  className?: string
+}) {
+  const active = sort === sortKey
+  return (
+    <th
+      scope="col"
+      aria-sort={active ? (sortKey === 'ticker' ? 'ascending' : 'descending') : undefined}
+      className={cn('py-2 font-normal', className)}
+    >
+      <button
+        type="button"
+        onClick={() => onSort(sortKey)}
+        className={cn(
+          'inline-flex items-center gap-1 rounded-sm cursor-pointer hover:text-foreground',
+          'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+          active && 'text-foreground font-medium',
+        )}
+      >
+        {label}
+        {active &&
+          (sortKey === 'ticker' ? (
+            <ArrowUp size={11} aria-hidden="true" />
+          ) : (
+            <ArrowDown size={11} aria-hidden="true" />
+          ))}
+      </button>
+    </th>
+  )
+}
+
+function StrengthBar({ strength, max }: { strength: number; max: number }) {
+  // Scaled against the strongest candidate on screen: breakout strength has
+  // no natural ceiling, so a fixed scale would leave every bar stubby on a
+  // quiet day.
+  const pct = max > 0 ? Math.max(6, (strength / max) * 100) : 6
+  return (
+    <span className="block h-1 w-14 rounded-full bg-muted overflow-hidden" aria-hidden="true">
+      <span
+        className="block h-full rounded-full bg-[var(--chart-1)] transition-[width] duration-500 motion-reduce:transition-none"
+        style={{ width: `${pct}%` }}
+      />
+    </span>
+  )
+}
+
+function BuyTable({
+  candidates,
+  held,
+  cash,
+  busyTicker,
+  onAdd,
+  onSelectTicker,
+}: {
+  candidates: EntryCandidate[]
+  held: Set<string>
+  cash: number | null
+  busyTicker: string | null
+  onAdd: (ticker: string, amount: number | null) => Promise<void>
+  onSelectTicker: (ticker: string) => void
+}) {
+  const [sort, setSort] = useState<SortKey>('strength')
+  const [adding, setAdding] = useState<string | null>(null)
+  const [rowError, setRowError] = useState<{ ticker: string; message: string } | null>(null)
+
+  const max = candidates.reduce((m, c) => Math.max(m, c.breakout_strength ?? 0), 0)
+
+  // Affordability runs down the list in *strength* order whatever the table
+  // is sorted by — the strongest breakout is the one you'd fund first, so
+  // sorting by ticker mustn't change which rows are flagged.
+  const overCash = useMemo(() => {
+    const flagged = new Set<string>()
+    // With no cash at all every row would say "over cash"; the footer line
+    // says it once instead.
+    if (cash == null || cash <= 0) return flagged
+    let running = 0
+    for (const c of [...candidates].sort((a, b) => (b.breakout_strength ?? 0) - (a.breakout_strength ?? 0))) {
+      if (held.has(c.ticker)) continue
+      running += cost(c) ?? 0
+      if (running > cash + 0.005) flagged.add(c.ticker)
+    }
+    return flagged
+  }, [candidates, cash, held])
+
+  const rows = useMemo(() => {
+    const out = [...candidates]
+    if (sort === 'strength') out.sort((a, b) => (b.breakout_strength ?? 0) - (a.breakout_strength ?? 0))
+    if (sort === 'cost') out.sort((a, b) => (cost(b) ?? 0) - (cost(a) ?? 0))
+    if (sort === 'ticker') out.sort((a, b) => a.ticker.localeCompare(b.ticker))
+    return out
+  }, [candidates, sort])
+
+  const buyable = candidates.filter((c) => !held.has(c.ticker))
+  const total = buyable.reduce((sum, c) => sum + (cost(c) ?? 0), 0)
+
+  return (
+    <>
+      <div className="overflow-x-auto">
+        <table className="w-full text-[13px] tnum">
+          <caption className="sr-only">
+            Breakouts from the last close, with the suggested size and its cost
+          </caption>
+          <thead className="text-xs text-muted-foreground">
+            <tr className="border-b border-border">
+              <SortHeader label="Ticker" sortKey="ticker" sort={sort} onSort={setSort} className="pl-5 text-left" />
+              <th scope="col" className="py-2 font-normal text-right hidden sm:table-cell">
+                Close
+              </th>
+              <th scope="col" className="py-2 font-normal text-right hidden md:table-cell">
+                55-day high
+              </th>
+              <SortHeader label="Strength" sortKey="strength" sort={sort} onSort={setSort} className="text-left pl-4" />
+              <th scope="col" className="py-2 font-normal text-right">
+                <span className="inline-flex items-center gap-1">
+                  Size
+                  <InfoTip label="suggested size" align="end">
+                    The amount to buy so that a fall of one stop distance (2 × ATR) costs your risk
+                    budget, at the equity shown above. Shares for stocks and ETFs, troy ounces for
+                    gold futures. Arithmetic, not a recommendation.
+                  </InfoTip>
+                </span>
+              </th>
+              <SortHeader label="Cost" sortKey="cost" sort={sort} onSort={setSort} className="text-right pl-4" />
+              <th scope="col" className="py-2 pr-5 font-normal text-right">
+                <span className="sr-only">Action</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((c) => {
+              const strength = c.breakout_strength ?? 0
+              const isHeld = held.has(c.ticker)
+              const over = overCash.has(c.ticker)
+              const busy = busyTicker === c.ticker
+              return (
+                <tr key={c.ticker} className="border-b border-border last:border-b-0 align-middle">
+                  <td className="py-2.5 pl-5">
+                    <TickerLink
+                      ticker={c.ticker}
+                      onSelect={onSelectTicker}
+                      className="font-mono text-sm font-semibold tracking-tight"
+                      data-nav="candidate"
+                    />
+                  </td>
+                  <td className="py-2.5 text-right hidden sm:table-cell">{formatPrice(c.close)}</td>
+                  <td className="py-2.5 text-right text-muted-foreground hidden md:table-cell">
+                    {formatPrice(c.donchian_high)}
+                  </td>
+                  <td className="py-2.5 pl-4">
+                    <span className="flex items-center gap-2">
+                      <span className="w-14 text-right sm:text-left">{strength.toFixed(2)} ATR</span>
+                      <span className="hidden sm:block">
+                        <StrengthBar strength={strength} max={max} />
+                      </span>
+                    </span>
+                  </td>
+                  <td className="py-2.5 text-right">{formatAmount(c.suggested_shares, c.ticker)}</td>
+                  <td className={cn('py-2.5 pl-4 text-right', over && 'text-muted-foreground')}>
+                    {formatMoney(cost(c))}
+                    {over && !isHeld && <span className="block text-[11px]">over cash</span>}
+                  </td>
+                  <td className="py-2 pr-5 pl-3 text-right">
+                    {isHeld ? (
+                      <span className="text-xs text-muted-foreground">Held</span>
+                    ) : adding === c.ticker ? null : (
+                      <Button
+                        variant="secondary"
+                        onClick={() => {
+                          setRowError(null)
+                          setAdding(c.ticker)
+                        }}
+                        disabled={busy}
+                        aria-label={`Add ${c.ticker} to holdings`}
+                      >
+                        Add
+                      </Button>
+                    )}
+                  </td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      {adding && (
+        <div className="px-5 py-3 border-t border-border bg-muted/40">
+          <p className="text-xs text-muted-foreground mb-2 text-right">
+            Record <span className="font-mono font-medium text-foreground">{adding}</span> as a holding
+          </p>
+          <AddAmount
+            key={adding}
+            ticker={adding}
+            suggested={candidates.find((c) => c.ticker === adding)?.suggested_shares ?? null}
+            busy={busyTicker === adding}
+            onCancel={() => setAdding(null)}
+            onSave={(amount) => {
+              const ticker = adding
+              onAdd(ticker, amount)
+                .then(() => setAdding(null))
+                .catch((e: unknown) =>
+                  setRowError({ ticker, message: e instanceof Error ? e.message : 'Could not add it.' }),
+                )
+            }}
+          />
+          {rowError?.ticker === adding && (
+            <p role="alert" className="mt-1.5 text-right text-xs text-destructive">
+              {rowError.message}
+            </p>
+          )}
+        </div>
+      )}
+
+      <p className="px-5 py-3 border-t border-border text-xs text-muted-foreground tnum">
+        All {buyable.length} would cost{' '}
+        <span className="font-medium text-foreground">{formatMoney(total)}</span>
+        {cash != null && (
+          <>
+            {' '}
+            against <span className="font-medium text-foreground">{formatMoney(cash)}</span> cash.
+            {cash <= 0 && total > 0
+              ? ' Buying any of them means adding cash or selling something first.'
+              : overCash.size > 0
+                ? ` Cash covers the strongest ${buyable.length - overCash.size}; the rest are marked.`
+                : null}
+          </>
+        )}
+      </p>
+    </>
+  )
+}
+
+export function OrderTicket({
+  holdings,
+  candidates,
+  account,
+  asOf,
+  loading,
+  holdingsError,
+  candidatesError,
+  busyTicker,
+  onAdd,
+  onSelectTicker,
+  onRetry,
+}: {
+  holdings: Holding[]
+  candidates: EntryCandidate[]
+  account: Account | null
+  asOf: string | null
+  loading: boolean
+  holdingsError: string | null
+  candidatesError: string | null
+  busyTicker: string | null
+  onAdd: (ticker: string, amount: number | null) => Promise<void>
+  onSelectTicker: (ticker: string) => void
+  onRetry: () => void
+}) {
+  const held = new Set(holdings.map((h) => h.ticker))
+  const openDay = asOf ? weekdayDay(nextSession(asOf)) : null
+
+  return (
+    <Card className="mb-6" aria-labelledby="orders-heading">
+      <CardHeader
+        id="orders-heading"
+        title={openDay ? `Orders for ${openDay} open` : 'Orders for the next open'}
+        subtitle={
+          asOf
+            ? `From the ${shortDay(asOf)} close. Filled at the next open, the way the backtest assumes.`
+            : 'Waiting for the first pipeline run.'
+        }
+        action={
+          account && (
+            <span className="text-xs text-muted-foreground tnum">
+              Cash available{' '}
+              <span className="font-semibold text-foreground text-[13px]">
+                {formatMoney(account.cash_balance)}
+              </span>
+            </span>
+          )
+        }
+      />
+
+      <section aria-label="Sells">
+        <h3 className="sr-only">Sells</h3>
+        {loading && holdings.length === 0 ? (
+          <div className="px-5 py-4">
+            <Skeleton className="h-4 w-72" />
+          </div>
+        ) : holdingsError ? (
+          <PanelError message={holdingsError} onRetry={onRetry} />
+        ) : (
+          <SellLines holdings={holdings} onSelectTicker={onSelectTicker} />
+        )}
+      </section>
+
+      <section aria-labelledby="buys-heading" className="border-t border-border">
+        <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 px-5 pt-4 pb-2">
+          <h3 id="buys-heading" className="text-[15px] font-semibold tracking-tight">
+            Buys
+          </h3>
+          {!loading && candidates.length > 0 && (
+            <p className="text-xs text-muted-foreground">
+              {candidates.length} closed above their 55-day high · ranked by how far, in ATRs
+            </p>
+          )}
+        </div>
+        {loading && candidates.length === 0 ? (
+          <div className="px-5 pb-4 space-y-3">
+            {[0, 1, 2].map((i) => (
+              <Skeleton key={i} className="h-6 w-full" />
+            ))}
+          </div>
+        ) : candidatesError ? (
+          <PanelError message={candidatesError} onRetry={onRetry} />
+        ) : candidates.length === 0 ? (
+          <EmptyState
+            icon={<TrendingUp size={24} strokeWidth={1.5} />}
+            title="No buys"
+            hint="Nothing in the scan universe closed above its 55-day high. Quiet days are the majority; breakouts cluster."
+          />
+        ) : (
+          <BuyTable
+            candidates={candidates}
+            held={held}
+            cash={account?.cash_balance ?? null}
+            busyTicker={busyTicker}
+            onAdd={onAdd}
+            onSelectTicker={onSelectTicker}
+          />
+        )}
+      </section>
+    </Card>
+  )
+}
+
