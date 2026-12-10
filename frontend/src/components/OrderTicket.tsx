@@ -3,7 +3,7 @@ import { Fragment, useMemo, useState } from 'react'
 import type { Account, EntryCandidate, Holding } from '../lib/api'
 import { formatAmount, formatMoney, formatPrice, formatSize } from '../lib/format'
 import { exitDistance } from '../lib/holdings'
-import { nextSession, shortDay, weekdayDay } from '../lib/market'
+import { nextSession, openHasPassed, shortDay, weekdayDay } from '../lib/market'
 import { RecordBuyForm, RecordSaleForm } from './TradeForms'
 import { TickerLink } from './TickerLink'
 import { Badge, Button, Card, CardHeader, EmptyState, InfoTip, PanelError, Skeleton, cn } from './ui'
@@ -19,6 +19,10 @@ import { Badge, Button, Card, CardHeader, EmptyState, InfoTip, PanelError, Skele
  */
 
 type SortKey = 'strength' | 'cost' | 'ticker'
+type SortDir = 'asc' | 'desc'
+
+/** The direction a column sorts in on its first click. */
+const FIRST_DIR: Record<SortKey, SortDir> = { ticker: 'asc', strength: 'desc', cost: 'desc' }
 
 function cost(c: EntryCandidate): number | null {
   return c.suggested_shares != null ? c.suggested_shares * c.close : null
@@ -151,12 +155,14 @@ function SortHeader({
   label,
   sortKey,
   sort,
+  dir,
   onSort,
   className,
 }: {
   label: string
   sortKey: SortKey
   sort: SortKey
+  dir: SortDir
   onSort: (key: SortKey) => void
   className?: string
 }) {
@@ -164,7 +170,7 @@ function SortHeader({
   return (
     <th
       scope="col"
-      aria-sort={active ? (sortKey === 'ticker' ? 'ascending' : 'descending') : undefined}
+      aria-sort={active ? (dir === 'asc' ? 'ascending' : 'descending') : undefined}
       className={cn('py-2 font-normal', className)}
     >
       <button
@@ -178,7 +184,7 @@ function SortHeader({
       >
         {label}
         {active &&
-          (sortKey === 'ticker' ? (
+          (dir === 'asc' ? (
             <ArrowUp size={11} aria-hidden="true" />
           ) : (
             <ArrowDown size={11} aria-hidden="true" />
@@ -220,7 +226,17 @@ function BuyTable({
   onSelectTicker: (ticker: string) => void
   equity: number | null
 }) {
-  const [sort, setSort] = useState<SortKey>('strength')
+  const [sort, setSortKey] = useState<SortKey>('strength')
+  const [dir, setDir] = useState<SortDir>('desc')
+  // A second click on the same column reverses it; a new column starts in
+  // its natural direction.
+  const setSort = (key: SortKey) => {
+    if (key === sort) setDir((d) => (d === 'asc' ? 'desc' : 'asc'))
+    else {
+      setSortKey(key)
+      setDir(FIRST_DIR[key])
+    }
+  }
   const [adding, setAdding] = useState<string | null>(null)
   const [rowError, setRowError] = useState<{ ticker: string; message: string } | null>(null)
 
@@ -243,11 +259,11 @@ function BuyTable({
 
   const rows = useMemo(() => {
     const out = [...candidates]
-    if (sort === 'strength') out.sort((a, b) => (b.breakout_strength ?? 0) - (a.breakout_strength ?? 0))
-    if (sort === 'cost') out.sort((a, b) => (cost(b) ?? 0) - (cost(a) ?? 0))
+    if (sort === 'strength') out.sort((a, b) => (a.breakout_strength ?? 0) - (b.breakout_strength ?? 0))
+    if (sort === 'cost') out.sort((a, b) => (cost(a) ?? 0) - (cost(b) ?? 0))
     if (sort === 'ticker') out.sort((a, b) => a.ticker.localeCompare(b.ticker))
-    return out
-  }, [candidates, sort])
+    return dir === 'desc' ? out.reverse() : out
+  }, [candidates, sort, dir])
 
   const buyable = candidates.filter((c) => !held.has(c.ticker))
   const total = buyable.reduce((sum, c) => sum + (cost(c) ?? 0), 0)
@@ -255,7 +271,7 @@ function BuyTable({
   // table, but only when some rows are fundable and some aren't — with none
   // fundable, the notice above the table already says so.
   const cutoffBefore =
-    sort === 'strength' && overCash.size > 0 && overCash.size < buyable.length
+    sort === 'strength' && dir === 'desc' && overCash.size > 0 && overCash.size < buyable.length
       ? (rows.find((c) => overCash.has(c.ticker))?.ticker ?? null)
       : null
   const fundable = buyable.length - overCash.size
@@ -269,14 +285,14 @@ function BuyTable({
           </caption>
           <thead className="text-xs text-muted-foreground">
             <tr className="border-b border-border">
-              <SortHeader label="Ticker" sortKey="ticker" sort={sort} onSort={setSort} className="pl-5 text-left" />
+              <SortHeader label="Ticker" sortKey="ticker" sort={sort} dir={dir} onSort={setSort} className="pl-5 text-left" />
               <th scope="col" className="py-2 font-normal text-right hidden sm:table-cell">
                 Close
               </th>
               <th scope="col" className="py-2 font-normal text-right hidden md:table-cell">
                 55-day high
               </th>
-              <SortHeader label="Strength" sortKey="strength" sort={sort} onSort={setSort} className="text-left pl-4" />
+              <SortHeader label="Strength" sortKey="strength" sort={sort} dir={dir} onSort={setSort} className="text-left pl-4" />
               <th scope="col" className="py-2 font-normal text-right">
                 <span className="inline-flex items-center gap-1">
                   Size
@@ -288,7 +304,7 @@ function BuyTable({
                   </InfoTip>
                 </span>
               </th>
-              <SortHeader label="Cost" sortKey="cost" sort={sort} onSort={setSort} className="text-right pl-4" />
+              <SortHeader label="Cost" sortKey="cost" sort={sort} dir={dir} onSort={setSort} className="text-right pl-4" />
               <th scope="col" className="py-2 pr-5 font-normal text-right">
                 <span className="sr-only">Action</span>
               </th>
@@ -505,17 +521,29 @@ export function OrderTicket({
   const held = new Set(holdings.map((h) => h.ticker))
   const buyable = candidates.filter((c) => !held.has(c.ticker))
   const total = buyable.reduce((sum, c) => sum + (cost(c) ?? 0), 0)
-  const openDay = asOf ? weekdayDay(nextSession(asOf)) : null
+  const session = asOf ? nextSession(asOf) : null
+  const openDay = session ? weekdayDay(session) : null
+  // Between that open and tonight's run, the list describes an open that
+  // has already happened. Say so rather than presenting it as still ahead.
+  const passed = session != null && openHasPassed(session)
 
   return (
     <Card className="mb-6" aria-labelledby="orders-heading">
       <CardHeader
         id="orders-heading"
-        title={openDay ? `Orders for ${openDay} open` : 'Orders for the next open'}
+        title={
+          !openDay
+            ? 'Orders for the next open'
+            : passed
+              ? `Orders from the ${shortDay(asOf!)} close`
+              : `Orders for ${openDay} open`
+        }
         subtitle={
-          asOf
-            ? `From the ${shortDay(asOf)} close. Filled at the next open, the way the backtest assumes.`
-            : 'Waiting for the first pipeline run.'
+          !asOf
+            ? 'Waiting for the first pipeline run.'
+            : passed
+              ? `These were for ${openDay}'s open, which has passed. Tonight's run sets the next list.`
+              : `From the ${shortDay(asOf)} close. Filled at the next open, the way the backtest assumes.`
         }
         action={
           account && (

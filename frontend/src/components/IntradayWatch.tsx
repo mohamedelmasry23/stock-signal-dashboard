@@ -1,6 +1,6 @@
 import { Activity } from 'lucide-react'
 import type { Watch, WatchItem } from '../lib/api'
-import { absoluteTime, formatPrice, relativeTime } from '../lib/format'
+import { formatPrice, relativeTime } from '../lib/format'
 import { DayChange } from './DayChange'
 import { TickerLink } from './TickerLink'
 import { Badge, Card, CardHeader, Disclosure, EmptyState, InfoTip, LiveBadge, PanelError, Skeleton } from './ui'
@@ -140,8 +140,14 @@ export function IntradayWatch({
   // not even dimmed.
   const noScanToday = watch.scanned_at == null || !watch.current_session
   const closed = !watch.market_open
+  // Market times are given in New York time, the exchange's clock, and
+  // labelled as such: a scan "at 3:45 PM" means nothing without its zone.
   const scanTime = watch.scanned_at
-    ? new Date(watch.scanned_at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
+    ? `${new Date(watch.scanned_at).toLocaleTimeString(undefined, {
+        hour: 'numeric',
+        minute: '2-digit',
+        timeZone: 'America/New_York',
+      })} ET`
     : null
 
   const info = (
@@ -158,7 +164,7 @@ export function IntradayWatch({
         <EmptyState
           icon={<Activity size={24} strokeWidth={1.5} />}
           title="No scan yet today"
-          hint="The scan runs four times during the US session, from about 9:45 to 15:45 ET. Until the first one this stays empty rather than showing an earlier day's list."
+          hint="The scan runs four times during the US session, from about 9:45 AM to 3:45 PM ET. Until the first one this stays empty rather than showing an earlier day's list."
         />
       </Card>
     )
@@ -168,7 +174,7 @@ export function IntradayWatch({
   const judged = signalsAsOf != null && watch.session_date != null && signalsAsOf >= watch.session_date
 
   const subtitle = [
-    `As of ${absoluteTime(watch.scanned_at)} · ${relativeTime(watch.scanned_at)}`,
+    `As of ${scanTime} · ${relativeTime(watch.scanned_at)}`,
     watch.truncated ? `showing ${watch.items.length} of ${watch.above_count}` : null,
     watch.fetched < watch.universe_size * 0.9 && watch.universe_size > 0
       ? `only ${watch.fetched} of ${watch.universe_size} tickers fetched`

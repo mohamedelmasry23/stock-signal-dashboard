@@ -1,4 +1,4 @@
-import { AlertTriangle, Briefcase, Pencil, Trash2 } from 'lucide-react'
+import { AlertTriangle, ArrowUp, Briefcase, Pencil, Trash2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { QueuedAction } from '../lib/trades'
 import type { Holding } from '../lib/api'
@@ -194,6 +194,12 @@ function HoldingRow({
               onSave={(amount) => onUpdateShares(holding.ticker, amount)}
             />
           </span>
+          {/* Today's move, too, where its column is hidden. */}
+          {sig && (
+            <span className="block md:hidden text-xs">
+              <DayChange pct={dayChangePct(holding)} live={isLive(holding)} />
+            </span>
+          )}
         </td>
         <td className="py-2.5 pl-4 text-right hidden md:table-cell">
           <span className="inline-flex items-center gap-1.5 justify-end">
@@ -312,7 +318,13 @@ export function HoldingsPanel({
 }) {
   // Exit-flagged holdings first, then alphabetical so rows don't shuffle
   // on refresh.
+  // Default: exits first, then alphabetical so rows don't shuffle on reload.
+  // "To exit" sorts closest-first instead — the holding nearest its exit is
+  // the one worth watching, and alphabetical order can bury it last.
+  const [byExit, setByExit] = useState(false)
+  const atrToExit = (h: Holding) => exitDistance(h.signal)?.atr ?? Number.POSITIVE_INFINITY
   const sorted = [...holdings].sort((a, b) => {
+    if (byExit) return atrToExit(a) - atrToExit(b) || a.ticker.localeCompare(b.ticker)
     const ax = a.signal?.exit_signal ? 0 : 1
     const bx = b.signal?.exit_signal ? 0 : 1
     return ax - bx || a.ticker.localeCompare(b.ticker)
@@ -385,9 +397,25 @@ export function HoldingsPanel({
                 <th scope="col" className="py-2 font-normal text-right hidden sm:table-cell">Amount</th>
                 <th scope="col" className="py-2 pl-4 font-normal text-right">Value</th>
                 <th scope="col" className="py-2 pl-4 font-normal text-right hidden md:table-cell">Today</th>
-                <th scope="col" className="py-2 pl-4 font-normal text-right">
+                <th
+                  scope="col"
+                  aria-sort={byExit ? 'ascending' : undefined}
+                  className="py-2 pl-4 font-normal text-right"
+                >
                   <span className="inline-flex items-center gap-1">
-                    To exit
+                    <button
+                      type="button"
+                      onClick={() => setByExit((v) => !v)}
+                      aria-label={byExit ? 'To exit, sorted closest first. Sort exits first instead' : 'To exit: sort closest first'}
+                      className={cn(
+                        'inline-flex items-center gap-1 rounded-sm cursor-pointer hover:text-foreground',
+                        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                        byExit && 'text-foreground font-medium',
+                      )}
+                    >
+                      To exit
+                      {byExit && <ArrowUp size={11} aria-hidden="true" />}
+                    </button>
                     <InfoTip label="distance to exit" align="end">
                       How far the last close sits above the 20-day low, in ATRs (one day's typical
                       move), with the percentage beneath. A close below that level is an exit

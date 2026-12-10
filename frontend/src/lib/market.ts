@@ -71,6 +71,14 @@ export function nextSession(iso: string): string {
   return d
 }
 
+/** The open is 9:30 ET. True once that session's open has happened, so an
+ *  order list "for Thursday's open" stops reading as still ahead at noon
+ *  on Thursday. */
+export function openHasPassed(sessionIso: string, now = new Date()): boolean {
+  const ny = newYorkNow(now)
+  return ny.date > sessionIso || (ny.date === sessionIso && ny.minutes >= 9 * 60 + 30)
+}
+
 /** True when the table is behind the session it should describe. */
 export function signalsBehind(asOf: string | null, now = new Date()): boolean {
   if (!asOf) return true

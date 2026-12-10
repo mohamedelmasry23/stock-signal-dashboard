@@ -20,6 +20,10 @@ export function TickerStats({ detail }: { detail: TickerDetail }) {
     s.atrs_to_exit == null ? '—' : s.atrs_to_exit < 0 ? 'below' : `${s.atrs_to_exit.toFixed(1)} ATR`
 
   const sizeCost = s.suggested_shares != null && s.close != null ? s.suggested_shares * s.close : null
+  const heldGiveBack =
+    detail.held && detail.shares != null && s.close != null && s.donchian_low != null && !flagged
+      ? detail.shares * (s.close - s.donchian_low)
+      : null
 
   return (
     <Card className="mt-6">
@@ -69,12 +73,24 @@ export function TickerStats({ detail }: { detail: TickerDetail }) {
           sub="2 × ATR"
           info="The distance a position is sized against. Not an order that exists."
         />
-        <StatTile
-          label="Suggested size"
-          value={formatAmount(s.suggested_shares, detail.ticker)}
-          sub={sizeCost != null ? `${formatMoney(sizeCost)} at the last close` : 'at your current equity'}
-          info="Sized so a move of one stop distance costs your risk budget at current equity. Arithmetic, not a recommendation."
-        />
+        {heldGiveBack != null ? (
+          // For a position already held, entry sizing answers a question
+          // nobody is asking; what matters is how much of it the exit
+          // would give back.
+          <StatTile
+            label="Given back at exit"
+            value={formatMoney(heldGiveBack)}
+            sub="if it closes at the 20-day low"
+            info="Your amount times the gap between the last close and the exit level: roughly what this position loses before the exit signal fires."
+          />
+        ) : (
+          <StatTile
+            label="Suggested size"
+            value={formatAmount(s.suggested_shares, detail.ticker)}
+            sub={sizeCost != null ? `${formatMoney(sizeCost)} at the last close` : 'at your current equity'}
+            info="Sized so a move of one stop distance costs your risk budget at current equity. Arithmetic, not a recommendation."
+          />
+        )}
         <StatTile
           label="Signals in view"
           value={`${detail.bars.entry_index.length} / ${detail.bars.exit_index.length}`}

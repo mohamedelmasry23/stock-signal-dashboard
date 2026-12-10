@@ -117,9 +117,22 @@ export function TickerDetail({
         <h1 className="sr-only">{ticker}, loading</h1>
         <Skeleton className="h-8 w-40 mb-2" />
         <Skeleton className="h-6 w-28 mb-6" />
+        {/* Sized like the page that replaces it, so nothing jumps when the
+            chart arrives. */}
         <Card>
+          <div className="px-5 pt-5 pb-4 border-b border-border space-y-2">
+            <Skeleton className="h-5 w-56" />
+            <Skeleton className="h-3 w-80" />
+          </div>
           <div className="px-5 py-4">
-            <Skeleton className="h-[320px] w-full" />
+            <Skeleton className="h-[440px] w-full" />
+          </div>
+        </Card>
+        <Card className="mt-6">
+          <div className="px-5 py-5 grid grid-cols-2 sm:grid-cols-4 gap-x-6 gap-y-5">
+            {Array.from({ length: 8 }, (_, i) => (
+              <Skeleton key={i} className="h-14 w-full" />
+            ))}
           </div>
         </Card>
       </>

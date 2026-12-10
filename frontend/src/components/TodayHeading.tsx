@@ -33,7 +33,8 @@ export function TodayHeading({
   const named = USER_NAME !== null && status !== null && !status.demo_mode
 
   // The greeting strings carry their own trailing punctuation, so the name
-  // slots in ahead of it rather than after ("Good Evening! Alex").
+  // slots in ahead of any (sentence case, no exclamation: it sits above a
+  // trading verdict, so it stays quiet).
   const base = greetingText[timeOfDay]
   const trailing = base.match(/[!.?]+$/)?.[0] ?? ''
   const stem = trailing ? base.slice(0, -trailing.length) : base

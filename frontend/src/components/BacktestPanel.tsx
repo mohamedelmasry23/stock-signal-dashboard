@@ -333,7 +333,7 @@ export function BacktestPanel({
         action={
           totalReturn !== null && benchReturn !== null && (
             <Badge tone="outline">
-              {beat ? 'Beat' : 'Trailed'} SPY by {formatPoints(Math.abs(totalReturn - benchReturn) * 100).replace(/^[+−]/, '')}
+              {beat ? 'Beat' : 'Trailed'} SPY's total return by {formatPoints(Math.abs(totalReturn - benchReturn) * 100).replace(/^[+−]/, '')}
             </Badge>
           )
         }
@@ -384,7 +384,7 @@ export function BacktestPanel({
               onChange={(e) => setShowComparison(e.target.checked)}
               className="size-3.5"
             />
-            Also draw the lists that couldn't have been traded
+            Also draw the survivorship-biased versions (lists nobody could have traded at the time)
           </label>
         )}
 

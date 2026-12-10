@@ -24,9 +24,9 @@ export function timeOfDayFor(hour: number): TimeOfDay {
 }
 
 export const greetingText: Record<TimeOfDay, string> = {
-  morning: 'Good Morning!',
-  afternoon: 'Good Afternoon!',
-  evening: 'Good Evening!',
+  morning: 'Good morning',
+  afternoon: 'Good afternoon',
+  evening: 'Good evening',
 }
 
 /**
