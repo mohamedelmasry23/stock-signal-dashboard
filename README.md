@@ -8,9 +8,9 @@ works.
 ![FastAPI](https://img.shields.io/badge/FastAPI-backend-009688)
 ![React](https://img.shields.io/badge/React-19-61dafb)
 ![TypeScript](https://img.shields.io/badge/TypeScript-6-3178c6)
-![Tests](https://img.shields.io/badge/tests-316%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-342%20passing-brightgreen)
 
-![Dashboard](docs/screenshots/dashboard.png)
+![Dashboard, with example holdings](docs/screenshots/dashboard.png)
 
 ## Run it
 
@@ -42,6 +42,8 @@ minutes and needs internet), run `python3 -m app.pipeline` from `backend/`.
 - **Shows what to act on.** You see sell signals on your holdings, the 10
   strongest new breakouts, and a position size for each one that risks 1% of
   your account.
+- **Keeps the record straight.** Recording a buy or a sale moves your cash,
+  and both can be undone for a few seconds.
 - **Charts any ticker.** Each chart shows the ticker's channel and every
   past signal.
 - **Watches during market hours.** `python3 -m app.watch` lists what's
@@ -82,7 +84,7 @@ None of them beat it.
 cd backend && pip3 install -r requirements-dev.txt && python3 -m pytest tests/ -q
 ```
 
-The suite has 316 tests and needs no network.
+The suite has 342 tests and needs no network.
 
 ## More
 
