@@ -266,7 +266,22 @@ export function AccountPanel({
         </span>
         <span>
           <span className="text-muted-foreground">Cash </span>
-          <span className="font-semibold">{formatMoney(account.cash_balance)}</span>
+          {account.cash_set ? (
+            <span className="font-semibold">{formatMoney(account.cash_balance)}</span>
+          ) : (
+            // Nobody has entered a balance: say so instead of a confident
+            // $0 that every size and cash check would quietly rely on.
+            <button
+              type="button"
+              onClick={() => {
+                focusCash.current = true
+                setEditing(true)
+              }}
+              className="rounded-sm text-muted-foreground underline underline-offset-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              not set
+            </button>
+          )}
         </span>
         <span>
           <span className="text-muted-foreground">Risk </span>

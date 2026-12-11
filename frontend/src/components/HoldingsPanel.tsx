@@ -1,9 +1,10 @@
-import { AlertTriangle, ArrowUp, Briefcase, Pencil, Trash2 } from 'lucide-react'
+import { AlertTriangle, ArrowUp, ArrowUpDown, Briefcase, Pencil, Trash2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { QueuedAction } from '../lib/trades'
 import type { Holding } from '../lib/api'
 import { formatMoney, formatShares, unitFor } from '../lib/format'
 import { RecordSaleForm } from './TradeForms'
+import { salePriceHint } from '../lib/market'
 import { dayChangePct, exitDistance, isLive, isTrading } from '../lib/holdings'
 import { AddHoldingForm } from './AddHoldingForm'
 import { DayChange } from './DayChange'
@@ -65,9 +66,11 @@ function AmountCell({
               setDraft(e.target.value)
               setError(null)
             }}
-            onBlur={commit}
+            // Same rule as the account fields: Enter or Save commits, Esc
+            // reverts, and leaving the field does nothing — tabbing past a
+            // half-typed amount used to save it.
             onKeyDown={(e) => {
-              if (e.key === 'Enter') e.currentTarget.blur()
+              if (e.key === 'Enter') commit()
               if (e.key === 'Escape') {
                 e.stopPropagation()
                 setEditing(false)
@@ -79,6 +82,12 @@ function AmountCell({
             className="w-24 h-7 text-right tnum"
           />
           {unit && <span className="text-xs text-muted-foreground">{unit}</span>}
+          <Button variant="secondary" onClick={commit} className="px-2 py-1">
+            Save
+          </Button>
+          <Button variant="ghost" onClick={() => setEditing(false)} className="px-2 py-1">
+            Cancel
+          </Button>
         </span>
         {error && (
           <span role="alert" className="text-xs text-destructive">
@@ -94,7 +103,7 @@ function AmountCell({
       {holding.shares == null ? (
         <span className="text-destructive text-xs">not set</span>
       ) : (
-        <span>
+        <span className="whitespace-nowrap">
           {formatShares(holding.shares)}
           {unit && <span className="text-muted-foreground"> {unit}</span>}
         </span>
@@ -125,7 +134,7 @@ function QueuedRow({ holding, action, onUndo }: { holding: Holding; action: Queu
               ? `${action.whole || action.amount == null ? 'Sale' : `Sale of ${formatShares(action.amount)}`} recorded${
                   action.proceeds != null ? ` · ${formatMoney(action.proceeds, 2)} to cash` : ''
                 }`
-              : 'Deleted'}
+              : `Deleted${action.refund != null ? ` · ${formatMoney(action.refund, 2)} back to cash` : ''}`}
             {' · sending in a few seconds'}
           </span>
           <Button variant="ghost" onClick={onUndo} className="ml-auto">
@@ -223,7 +232,9 @@ function HoldingRow({
             <span className="text-destructive font-medium">below it</span>
           ) : (
             <>
-              {distance.atr != null ? `${distance.atr.toFixed(1)} ATR` : `${distance.pct.toFixed(1)}%`}
+              <span className="whitespace-nowrap">
+                {distance.atr != null ? `${distance.atr.toFixed(1)} ATR` : `${distance.pct.toFixed(1)}%`}
+              </span>
               {distance.atr != null && (
                 <span className="block text-xs text-muted-foreground">{distance.pct.toFixed(1)}%</span>
               )}
@@ -264,6 +275,7 @@ function HoldingRow({
               ticker={holding.ticker}
               amount={holding.shares}
               price={holding.quote?.price ?? sig?.close ?? null}
+              priceHint={salePriceHint(holding.quote?.price != null, sig?.as_of_date ?? null)}
               busy={busy}
               onCancel={() => setSelling(false)}
               onConfirm={(price, toCash, amount) => {
@@ -294,6 +306,7 @@ export function HoldingsPanel({
   rowErrors,
   addError,
   universe,
+  cash,
   onAdd,
   onSell,
   onDelete,
@@ -312,7 +325,8 @@ export function HoldingsPanel({
   addError: string | null
   /** Scanned tickers, for suggestions and the typo check. */
   universe: string[]
-  onAdd: (ticker: string, shares: number | null) => Promise<void>
+  cash: number | null
+  onAdd: (ticker: string, shares: number | null, paidFromCash?: number | null) => Promise<void>
   onSell: (ticker: string, price: number | null, toCash: boolean, amount: number | null) => void
   onDelete: (ticker: string) => void
   onUndo: () => void
@@ -417,8 +431,13 @@ export function HoldingsPanel({
                         byExit && 'text-foreground font-medium',
                       )}
                     >
-                      To exit
-                      {byExit && <ArrowUp size={11} aria-hidden="true" />}
+                      <span className="whitespace-nowrap">To exit</span>
+                      {byExit ? (
+                        <ArrowUp size={11} aria-hidden="true" />
+                      ) : (
+                        // A faint cue that the column sorts, before it's used.
+                        <ArrowUpDown size={11} aria-hidden="true" className="opacity-50" />
+                      )}
                     </button>
                     <InfoTip label="distance to exit" align="end">
                       How far the last close sits above the 20-day low, in ATRs (one day's typical
@@ -428,7 +447,7 @@ export function HoldingsPanel({
                   </span>
                 </th>
                 <th scope="col" className="py-2 pr-5 font-normal">
-                  <span className="sr-only">Remove</span>
+                  <span className="sr-only">Actions</span>
                 </th>
               </tr>
             </thead>
@@ -454,7 +473,7 @@ export function HoldingsPanel({
         </div>
       )}
 
-      <AddHoldingForm onAdd={onAdd} error={addError} universe={universe} />
+      <AddHoldingForm onAdd={onAdd} error={addError} universe={universe} cash={cash} />
     </Card>
   )
 }

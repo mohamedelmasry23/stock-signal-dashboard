@@ -121,6 +121,8 @@ class HoldingOut(BaseModel):
     # the stored close). Computed here so the frontend never has to decide
     # which price to value a position at.
     market_value: Optional[float] = None
+    # Cash the recorded buy took; deleting the holding can return it.
+    paid_from_cash: Optional[float] = None
 
 
 class EntryCandidateOut(BaseModel):
@@ -305,6 +307,9 @@ class AccountOut(BaseModel):
     # True when this equity figure was computed from live quotes rather
     # than the last stored closes, so the UI can say which it is.
     live: bool = False
+    # False until cash has been set by hand or moved by a recorded trade:
+    # a $0 nobody entered is not the same fact as a $0 balance.
+    cash_set: bool = False
 
 
 class EquityPointOut(BaseModel):

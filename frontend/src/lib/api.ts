@@ -41,6 +41,8 @@ export interface Holding {
   /** shares x whichever price is authoritative (live if present, else the
    *  stored close). Computed server-side so the UI never has to choose. */
   market_value: number | null
+  /** Cash the recorded buy took; deleting the holding can give it back. */
+  paid_from_cash: number | null
 }
 
 export interface EntryCandidate {
@@ -80,6 +82,8 @@ export interface Account {
   unvalued_holdings: number
   /** True when equity was computed from live quotes rather than stored closes. */
   live: boolean
+  /** False until cash has been set by hand or moved by a recorded trade. */
+  cash_set: boolean
 }
 
 export interface EquityPoint {
@@ -335,9 +339,18 @@ export const api = {
   /** Records a sale: removes the holding and, with `toCash`, credits
    *  amount x price to cash in one transaction. */
   /** `amount` below the holding records a partial sale; null sells it all. */
-  sellHolding: (ticker: string, price: number | null, toCash: boolean, amount: number | null = null) =>
+  // `keepalive` lets a request outlive the page, so an action still in its
+  // undo window is sent rather than dropped when the tab closes.
+  sellHolding: (
+    ticker: string,
+    price: number | null,
+    toCash: boolean,
+    amount: number | null = null,
+    keepalive = false,
+  ) =>
     request<SaleOut>(`/holdings/${encodeURIComponent(ticker)}/sell`, {
       method: 'POST',
+      keepalive,
       body: JSON.stringify({ price, to_cash: toCash, ...(amount != null ? { amount } : {}) }),
     }),
 
@@ -347,6 +360,10 @@ export const api = {
       body: JSON.stringify({ shares }),
     }),
 
-  removeHolding: (ticker: string) =>
-    request<void>(`/holdings/${encodeURIComponent(ticker)}`, { method: 'DELETE' }),
+  /** `refund` returns the cash a buy paid, for a holding recorded by mistake. */
+  removeHolding: (ticker: string, refund = false, keepalive = false) =>
+    request<void>(`/holdings/${encodeURIComponent(ticker)}${refund ? '?refund=true' : ''}`, {
+      method: 'DELETE',
+      keepalive,
+    }),
 }

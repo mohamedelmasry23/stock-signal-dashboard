@@ -450,3 +450,59 @@ def test_status_counts_every_unheld_breakout_not_just_the_top_ten(client, db):
 
     assert client.get("/api/status").json()["breakouts_total"] == 11
     assert len(client.get("/api/entry-candidates").json()) == 10
+
+
+# --- A mistaken buy can be taken back whole ----------------------------------
+
+
+def test_deleting_a_paid_buy_with_refund_returns_its_cash(client, db):
+    add_signal(db, "GLD", close=100.0)
+    client.patch("/api/account", json={"cash_balance": 1_000})
+    client.post("/api/holdings", json={"ticker": "GLD", "shares": 3, "paid_from_cash": 300})
+    assert client.get("/api/holdings").json()[0]["paid_from_cash"] == 300
+
+    assert client.delete("/api/holdings/GLD?refund=true").status_code == 204
+
+    assert client.get("/api/account").json()["cash_balance"] == 1_000
+    assert client.get("/api/holdings").json() == []
+
+
+def test_deleting_without_refund_leaves_cash_alone(client, db):
+    client.patch("/api/account", json={"cash_balance": 1_000})
+    client.post("/api/holdings", json={"ticker": "GLD", "shares": 3, "paid_from_cash": 300})
+    client.delete("/api/holdings/GLD")
+    assert client.get("/api/account").json()["cash_balance"] == 700
+
+
+def test_refund_on_a_holding_never_paid_from_cash_is_a_no_op(client, db):
+    client.patch("/api/account", json={"cash_balance": 50})
+    client.post("/api/holdings", json={"ticker": "GLD", "shares": 3})
+    client.delete("/api/holdings/GLD?refund=true")
+    assert client.get("/api/account").json()["cash_balance"] == 50
+
+
+def test_a_partial_sale_scales_down_what_a_later_refund_can_return(client, db):
+    client.patch("/api/account", json={"cash_balance": 400})
+    client.post("/api/holdings", json={"ticker": "GLD", "shares": 4, "paid_from_cash": 400})
+    client.post("/api/holdings/GLD/sell", json={"price": 100.0, "amount": 1})
+
+    assert client.get("/api/holdings").json()[0]["paid_from_cash"] == 300
+
+
+def test_cash_reads_as_unset_until_someone_sets_it(client, db):
+    assert client.get("/api/account").json()["cash_set"] is False
+    client.patch("/api/account", json={"risk_fraction": 0.02})
+    assert client.get("/api/account").json()["cash_set"] is False
+    client.patch("/api/account", json={"cash_balance": 0})
+    assert client.get("/api/account").json()["cash_set"] is True
+
+
+def test_a_non_zero_balance_counts_as_set_even_without_a_timestamp(client, db):
+    from app.account import get_settings
+
+    settings = get_settings(db)
+    settings.cash_balance = 2_500
+    settings.cash_set_at = None
+    db.commit()
+
+    assert client.get("/api/account").json()["cash_set"] is True

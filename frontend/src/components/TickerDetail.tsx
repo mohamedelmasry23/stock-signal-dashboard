@@ -2,7 +2,7 @@ import { AlertCircle, AlertTriangle, ArrowLeft, Plus, Trash2, TrendingUp } from 
 import { useState } from 'react'
 import { CHART_RANGES, type ChartRange, type TickerDetail as TickerDetailData } from '../lib/api'
 import { formatPrice } from '../lib/format'
-import { buyPriceHint, shortDay } from '../lib/market'
+import { buyPriceHint, instrumentType, salePriceHint, shortDay } from '../lib/market'
 import { dayChangePct, isLive } from '../lib/holdings'
 import { RecordBuyForm, RecordSaleForm } from './TradeForms'
 import { DayChange } from './DayChange'
@@ -167,7 +167,7 @@ export function TickerDetail({
         <div className="min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
             <h1 className="font-mono text-2xl font-semibold tracking-tight">{detail.ticker}</h1>
-            {s.asset_class && <Badge tone="outline">{s.asset_class}</Badge>}
+            <Badge tone="outline">{instrumentType(detail.ticker, s.long_name)}</Badge>
             {/* Each signal names the close it came from: next to a live
                 price that has since moved, an undated badge reads as a
                 contradiction. */}
@@ -185,6 +185,13 @@ export function TickerDetail({
             )}
           </div>
           {s.long_name && <p className="text-[13px] text-muted-foreground mt-1">{s.long_name}</p>}
+          {/* A page with Record buy and a size reads like a tip unless it
+              says plainly that the system isn't signalling this one. */}
+          {!detail.held && !s.entry_signal && !s.exit_signal && signalDay && s.donchian_high != null && (
+            <p className="text-[13px] text-muted-foreground mt-1">
+              No breakout at the {signalDay} close: it needs a close above {formatPrice(s.donchian_high)}.
+            </p>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center justify-end gap-3">
@@ -237,6 +244,7 @@ export function TickerDetail({
               ticker={detail.ticker}
               amount={detail.shares}
               price={price}
+              priceHint={salePriceHint(detail.quote?.price != null, s.as_of_date)}
               busy={busy}
               onCancel={() => setSelling(false)}
               onConfirm={(p, toCash, amount) => {

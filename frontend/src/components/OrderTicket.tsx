@@ -1,13 +1,13 @@
-import { ArrowDown, ArrowUp, CheckCircle2, TrendingUp } from 'lucide-react'
+import { ArrowDown, ArrowUp, ArrowUpDown, CheckCircle2 } from 'lucide-react'
 import { Fragment, useMemo, useState } from 'react'
 import type { Account, EntryCandidate, Holding } from '../lib/api'
 import { formatAmount, formatMoney, formatPrice, formatSize } from '../lib/format'
 import { exitDistance } from '../lib/holdings'
 import { cost, fundableCount } from '../lib/orders'
-import { buyPriceHint, nextSession, openHasPassed, shortDay, weekdayDay } from '../lib/market'
+import { buyPriceHint, nextSession, openHasPassed, salePriceHint, shortDay, weekdayDay } from '../lib/market'
 import { RecordBuyForm, RecordSaleForm } from './TradeForms'
 import { TickerLink } from './TickerLink'
-import { Badge, Button, Card, CardHeader, EmptyState, InfoTip, PanelError, Skeleton, cn } from './ui'
+import { Badge, Button, Card, CardHeader, InfoTip, PanelError, Skeleton, cn } from './ui'
 
 /**
  * Tomorrow's orders: what the last close says to sell and to buy at the
@@ -81,8 +81,12 @@ function SellLines({
                 />{' '}
                 <span className="tnum">
                   {closest.d.atr != null
-                    ? `${closest.d.atr.toFixed(1)} ATR (${closest.d.pct.toFixed(1)}%) above it.`
-                    : `${closest.d.pct.toFixed(1)}% above it.`}
+                    ? `${closest.d.atr.toFixed(1)} ATR (${closest.d.pct.toFixed(1)}%) above it`
+                    : `${closest.d.pct.toFixed(1)}% above it`}
+                  {/* The price that matters tomorrow evening. */}
+                  {closest.h.signal?.donchian_low != null &&
+                    `; it exits on a close below ${formatPrice(closest.h.signal.donchian_low)}`}
+                  .
                 </span>
               </>
             )}
@@ -136,6 +140,7 @@ function SellLines({
                   ticker={h.ticker}
                   amount={h.shares}
                   price={h.quote?.price ?? s.close}
+                  priceHint={salePriceHint(h.quote?.price != null, s.as_of_date)}
                   busy={busyTicker === h.ticker}
                   onCancel={() => setSelling(null)}
                   onConfirm={(price, toCash, amount) => {
@@ -188,12 +193,14 @@ function SortHeader({
         )}
       >
         {label}
-        {active &&
-          (dir === 'asc' ? (
-            <ArrowUp size={11} aria-hidden="true" />
-          ) : (
-            <ArrowDown size={11} aria-hidden="true" />
-          ))}
+        {!active ? (
+          // A faint cue that the column sorts, before it's used.
+          <ArrowUpDown size={11} aria-hidden="true" className="opacity-50" />
+        ) : dir === 'asc' ? (
+          <ArrowUp size={11} aria-hidden="true" />
+        ) : (
+          <ArrowDown size={11} aria-hidden="true" />
+        )}
       </button>
       {info && (
         <span className="ml-1 inline-flex align-middle">
@@ -220,6 +227,7 @@ function StrengthBar({ strength, max }: { strength: number; max: number }) {
 }
 
 function BuyTable({
+  onSetCash,
   priceHint,
   equity,
   candidates,
@@ -237,6 +245,7 @@ function BuyTable({
   onSelectTicker: (ticker: string) => void
   equity: number | null
   priceHint: string
+  onSetCash: () => void
 }) {
   const [sort, setSortKey] = useState<SortKey>('strength')
   const [dir, setDir] = useState<SortDir>('desc')
@@ -407,6 +416,7 @@ function BuyTable({
                         price={c.close}
                         cash={cash}
                         priceHint={priceHint}
+                        onSetCash={onSetCash}
                         busy={busy}
                         onCancel={() => setAdding(null)}
                         onSave={(amount, paid) => {
@@ -479,6 +489,17 @@ function CashNotice({
       </div>
     )
   }
+  if (buyable > 0 && !account.cash_set) {
+    return (
+      <div role="status" className={box}>
+        <p className="flex-1 min-w-60">
+          <span className="font-medium">Cash isn't set, so these checks assume $0.</span>{' '}
+          <span className="text-muted-foreground">Enter your balance to see what it covers.</span>
+        </p>
+        {setCash}
+      </div>
+    )
+  }
   if (buyable === 0 || total <= account.cash_balance + 0.005) return null
   return (
     <div role="status" className={box}>
@@ -507,7 +528,8 @@ export function OrderTicket({
   candidates,
   account,
   asOf,
-  loading,
+  holdingsLoading,
+  candidatesLoading,
   holdingsError,
   candidatesError,
   busyTicker,
@@ -522,7 +544,10 @@ export function OrderTicket({
   candidates: EntryCandidate[]
   account: Account | null
   asOf: string | null
-  loading: boolean
+  /** Separate flags: the live-quote holdings request is the slow one, and
+   *  Buys shouldn't sit on skeletons waiting for it. */
+  holdingsLoading: boolean
+  candidatesLoading: boolean
   holdingsError: string | null
   candidatesError: string | null
   busyTicker: string | null
@@ -563,11 +588,14 @@ export function OrderTicket({
               : `From the ${shortDay(asOf)} close. Filled at the next open, the way the backtest assumes.`
         }
         action={
-          account && (
+          // Only when there are buys to check it against; otherwise the
+          // account line above already says it.
+          account &&
+          candidates.length > 0 && (
             <span className="text-xs text-muted-foreground tnum">
               Cash available{' '}
               <span className="font-semibold text-foreground text-[13px]">
-                {formatMoney(account.cash_balance)}
+                {account.cash_set ? formatMoney(account.cash_balance) : 'not set'}
               </span>
             </span>
           )
@@ -576,7 +604,7 @@ export function OrderTicket({
 
       <section aria-label="Sells">
         <h3 className="sr-only">Sells</h3>
-        {loading && holdings.length === 0 ? (
+        {holdingsLoading && holdings.length === 0 ? (
           <div className="px-5 py-4">
             <Skeleton className="h-4 w-72" />
           </div>
@@ -592,7 +620,7 @@ export function OrderTicket({
           <h3 id="buys-heading" className="text-[15px] font-semibold tracking-tight">
             Buys
           </h3>
-          {!loading && candidates.length > 0 && (
+          {!candidatesLoading && candidates.length > 0 && (
             <p className="text-xs text-muted-foreground">
               {/* The list is capped at 10; on a cluster day say so instead of
                   presenting the top ten as the whole set. */}
@@ -602,7 +630,7 @@ export function OrderTicket({
             </p>
           )}
         </div>
-        {loading && candidates.length === 0 ? (
+        {candidatesLoading && candidates.length === 0 ? (
           <div className="px-5 pb-4 space-y-3">
             {[0, 1, 2].map((i) => (
               <Skeleton key={i} className="h-6 w-full" />
@@ -611,11 +639,15 @@ export function OrderTicket({
         ) : candidatesError ? (
           <PanelError message={candidatesError} onRetry={onRetry} />
         ) : candidates.length === 0 ? (
-          <EmptyState
-            icon={<TrendingUp size={24} strokeWidth={1.5} />}
-            title="No buys"
-            hint="Nothing in the scan universe closed above its 55-day high. Quiet days are the majority; breakouts cluster."
-          />
+          // One line, in the same pattern as "No sells" above it, rather than
+          // a large centred block announcing that nothing happened.
+          <p className="px-5 pb-4 text-[13px]">
+            <span className="font-medium">No buys.</span>{' '}
+            <span className="text-muted-foreground">
+              Nothing in the scan universe closed above its 55-day high. Quiet days are the majority;
+              breakouts cluster.
+            </span>
+          </p>
         ) : (
           <>
           {account && (
@@ -636,6 +668,7 @@ export function OrderTicket({
             busyTicker={busyTicker}
             onAdd={onAdd}
             onSelectTicker={onSelectTicker}
+            onSetCash={onSetCash}
           />
           </>
         )}

@@ -127,18 +127,22 @@ export function Header({
                 · {scanned.toLocaleString()}/{universe.toLocaleString()} scanned
               </span>
             )}
-            {pricesAt != null && (
-              <span>
-                · prices{' '}
-                {new Date(pricesAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}
-              </span>
-            )}
+            {/* The (i) rides with the last segment so a wrap never leaves it
+                alone on its own line. */}
+            <span className="inline-flex items-center gap-1.5">
+              {pricesAt != null && (
+                <span>
+                  · prices{' '}
+                  {new Date(pricesAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}
+                </span>
+              )}
             <InfoTip label="the last pipeline run" align="end">
               Signals are computed once a day after the US close, most recently at{' '}
               {absoluteTime(status.signals_last_updated)}. "Scanned" counts the tickers that run
               reached; below 95% of the universe, tonight's lists are missing names. Reload fetches
               current prices and the latest stored signals; it doesn't re-run the scan.
             </InfoTip>
+            </span>
           </p>
         ) : null}
 

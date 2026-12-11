@@ -18,6 +18,11 @@ class Holding(Base):
     ticker = Column(String, unique=True, index=True, nullable=False)
     shares = Column(Float, nullable=True)
     added_at = Column(DateTime, default=utcnow)
+    # Cash this holding's purchase took out of the account, when it was
+    # recorded as a buy paid from cash. Deleting the holding as a mistake
+    # can then give it back; without it, a mistaken buy left cash short
+    # for good. Null for holdings recorded without touching cash.
+    paid_from_cash = Column(Float, nullable=True)
 
 
 class BacktestRun(Base):
@@ -114,6 +119,10 @@ class AccountSettings(Base):
     # you'd rather state the number than have it inferred from holdings.
     equity_override = Column(Float, nullable=True)
     updated_at = Column(DateTime, default=utcnow)
+    # When cash was last set by hand or moved by a recorded trade. Null
+    # means nobody has ever told the app the cash balance, which the UI
+    # shows as "not set" rather than as a confident $0.
+    cash_set_at = Column(DateTime, nullable=True)
 
 
 class Universe(Base):

@@ -33,6 +33,7 @@ export function RecordBuyForm({
   price,
   cash,
   priceHint,
+  onSetCash,
   busy,
   onSave,
   onCancel,
@@ -46,6 +47,9 @@ export function RecordBuyForm({
   /** Says where the pre-filled price came from and what to enter instead;
    *  depends on whether the open it was meant for has happened yet. */
   priceHint: string
+  /** Opens the cash editor without losing this form, for a buy cash can't
+   *  cover yet. Omitted where there's no account editor on screen. */
+  onSetCash?: () => void
   busy: boolean
   onSave: (amount: number | null, paidFromCash: number | null) => void
   onCancel: () => void
@@ -147,6 +151,13 @@ export function RecordBuyForm({
               ? 'Cash unknown'
               : `Cash ${formatMoney(cash)} can't cover it; cash won't change`}
         </label>
+        {!affordable && cost != null && onSetCash && (
+          // Recording an unaffordable buy without touching cash inflates
+          // equity by the whole purchase; offer the fix in place.
+          <Button variant="ghost" onClick={onSetCash} className="self-start px-2 py-1">
+            Add cash first
+          </Button>
+        )}
       </div>
       <div className="flex items-center gap-1.5 ml-auto">
         <Button type="submit" disabled={busy}>
@@ -176,6 +187,7 @@ export function RecordSaleForm({
   ticker,
   amount,
   price,
+  priceHint,
   busy,
   onConfirm,
   onCancel,
@@ -185,6 +197,8 @@ export function RecordSaleForm({
   amount: number | null
   /** Live price if there is one, else the last close. */
   price: number | null
+  /** Where the pre-filled price came from (see salePriceHint). */
+  priceHint: string
   busy: boolean
   /** `amount` is null when the whole position was sold. */
   onConfirm: (price: number | null, toCash: boolean, amount: number | null) => void
@@ -301,6 +315,7 @@ export function RecordSaleForm({
           Cancel
         </Button>
       </div>
+      <p className="basis-full text-muted-foreground">{priceHint}</p>
       {error && (
         <p role="alert" className="basis-full text-destructive">
           {error}

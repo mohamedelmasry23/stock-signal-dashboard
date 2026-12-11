@@ -192,30 +192,30 @@ export function IntradayWatch({
           (judged
             ? ` · ${flagged} closed above it and ${flagged === 1 ? 'is' : 'are'} in tonight's buys.`
             : ' · the pipeline decides after the close.')
+    // After the bell this is a footnote to tonight's orders, so it's one
+    // line rather than a full card ending the page on its least useful part.
     return (
-      <Card>
-        <CardHeader
-          title={title}
-          action={
-            <>
-              <Badge tone="muted">Market closed</Badge>
-              {info}
-            </>
-          }
-        />
-        <div className="px-5 py-4">
-          <p className="text-[13px] tnum">{summary}</p>
-          {watch.items.length > 0 && (
-            <Disclosure
-              summary={`Show the ${watch.items.length}`}
-              className="mt-2"
-              bodyClassName="-mx-5 border-t border-border"
-            >
-              <WatchTable items={watch.items} onSelectTicker={onSelectTicker} />
-            </Disclosure>
-          )}
+      <section aria-labelledby="intraday-heading" className="rounded-lg border border-border bg-card px-5 py-3">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] tnum">
+          <h2 id="intraday-heading" className="font-medium">
+            Intraday
+          </h2>
+          <span className="text-muted-foreground">{summary}</span>
+          <span className="ml-auto flex items-center gap-2">
+            <Badge tone="muted">Market closed</Badge>
+            {info}
+          </span>
         </div>
-      </Card>
+        {watch.items.length > 0 && (
+          <Disclosure
+            summary={`Show the ${watch.items.length}`}
+            className="mt-1"
+            bodyClassName="-mx-5 mt-2 border-t border-border"
+          >
+            <WatchTable items={watch.items} onSelectTicker={onSelectTicker} />
+          </Disclosure>
+        )}
+      </section>
     )
   }
 
@@ -235,7 +235,7 @@ export function IntradayWatch({
         <EmptyState
           icon={<Activity size={24} strokeWidth={1.5} />}
           title="Nothing above its 55-day high"
-          hint="The common case: a median day has around 24 across the whole universe, and plenty have none."
+          hint="Not unusual: a median session has about 24 across the whole universe, and many have none."
         />
       ) : (
         <>

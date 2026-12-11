@@ -39,7 +39,7 @@ export function TickerStats({ detail }: { detail: TickerDetail }) {
           value={formatPrice(s.donchian_high)}
           sub={
             s.breakout_strength != null
-              ? `${s.breakout_strength >= 0 ? '+' : '−'}${Math.abs(s.breakout_strength).toFixed(2)} ATR`
+              ? `${Math.abs(s.breakout_strength).toFixed(2)} ATR ${s.breakout_strength >= 0 ? 'above' : 'below'}`
               : undefined
           }
           info="A close above this level is an entry signal."
@@ -85,7 +85,8 @@ export function TickerStats({ detail }: { detail: TickerDetail }) {
           />
         ) : (
           <StatTile
-            label="Suggested size"
+            // Before a breakout this is hypothetical; say so in the label.
+            label={s.entry_signal ? 'Suggested size' : 'Size if it breaks out'}
             value={formatAmount(s.suggested_shares, detail.ticker)}
             sub={sizeCost != null ? `${formatMoney(sizeCost)} at the last close` : 'at your current equity'}
             info="Sized so a move of one stop distance costs your risk budget at current equity. Arithmetic, not a recommendation."

@@ -51,7 +51,11 @@ Three hash routes: `#/` (Today), `#/research`, `#/ticker/<SYMBOL>`.
   `paid_from_cash`). "Record sale" credits amount × fill price to cash
   (`POST /api/holdings/{ticker}/sell`); selling less than the whole position
   keeps the rest held. The trash icon is only for deleting a
-  holding recorded by mistake. Sales and deletes wait 10 seconds with Undo
+  holding recorded by mistake, and gives back any cash its buy paid
+  (`DELETE ...?refund=true`). A recorded buy can be undone the same way from
+  its toast. On a night with no breakouts, the add form's "I just bought it"
+  option records a buy paid from cash. Cash shows "not set" until someone
+  enters it. Sales and deletes wait 10 seconds with Undo
   (paused while hovered) before they're sent; re-adding the ticker in that
   window cancels them.
 - **Holdings** — amount (shares or oz), value, today's move, distance above

@@ -109,3 +109,20 @@ export function buyPriceHint(asOf: string | null, now = new Date()): string {
     ? `Pre-filled with the ${shortDay(asOf)} close; enter what you paid at ${day}'s open.`
     : `Pre-filled with the ${shortDay(asOf)} close; the fill is ${day}'s open, so correct it once you know.`
 }
+
+/** The instrument, as a trader would name it. The pipeline's own
+ *  "equity"/"commodity" classes are strategy groupings — IWM is an ETF in
+ *  the equity group, GLD an ETF in the commodity group. */
+export function instrumentType(ticker: string, longName: string | null): string {
+  if (ticker.endsWith('=F')) return 'Future'
+  if (longName && /\b(ETF|Fund|Trust|Shares)\b/i.test(longName)) return 'ETF'
+  return 'Stock'
+}
+
+/** Where the sale form's pre-filled price comes from, so it isn't taken as
+ *  the fill. */
+export function salePriceHint(live: boolean, asOf: string | null): string {
+  return live
+    ? 'Pre-filled with the live price; enter the price you actually sold at.'
+    : `Pre-filled with the ${asOf ? `${shortDay(asOf)} ` : 'last '}close; enter the price you actually sold at.`
+}

@@ -4,7 +4,7 @@ import type { Backtest, BacktestRun, BacktestSummary } from '../lib/api'
 import { formatPoints } from '../lib/format'
 import { shortDay } from '../lib/market'
 import { EquityChart, type Overlay } from './EquityChart'
-import { Badge, Card, CardHeader, Disclosure, EmptyState, PanelError, Skeleton, StatTile } from './ui'
+import { Card, CardHeader, Disclosure, EmptyState, PanelError, Skeleton, StatTile } from './ui'
 
 function num(summary: BacktestSummary | null | undefined, key: string): number | null {
   const value = summary?.[key]
@@ -59,14 +59,22 @@ function ComparisonTable({ run }: { run: BacktestRun }) {
   // SPY", so a +163.6% return printed red and a drawdown printed green —
   // the opposite of what those colours mean everywhere else. The verdict is
   // the difference column, stated as a number.
-  const rows: [string, number | null, number | null, 'pct' | 'num'][] = [
-    ['Total return', num(s, 'total_return'), num(b, 'total_return'), 'pct'],
-    ['Annual return (CAGR)', num(s, 'cagr'), num(b, 'cagr'), 'pct'],
-    ['Max drawdown', num(s, 'max_drawdown'), num(b, 'max_drawdown'), 'pct'],
-    ['Volatility', num(s, 'volatility'), num(b, 'volatility'), 'pct'],
-    ['Sharpe ratio', num(s, 'sharpe'), num(b, 'sharpe'), 'num'],
-    ['Sortino ratio', num(s, 'sortino'), num(b, 'sortino'), 'num'],
+  // The sign of a difference means "better" on some rows and "worse" on
+  // others (a drawdown 5 points smaller is +5 and better; volatility 1
+  // point lower is -1 and also better), so each row says which in words.
+  const rows: [string, number | null, number | null, 'pct' | 'num', 'higher' | 'lower'][] = [
+    ['Total return', num(s, 'total_return'), num(b, 'total_return'), 'pct', 'higher'],
+    ['Annual return (CAGR)', num(s, 'cagr'), num(b, 'cagr'), 'pct', 'higher'],
+    ['Max drawdown', num(s, 'max_drawdown'), num(b, 'max_drawdown'), 'pct', 'higher'],
+    ['Volatility', num(s, 'volatility'), num(b, 'volatility'), 'pct', 'lower'],
+    ['Sharpe ratio', num(s, 'sharpe'), num(b, 'sharpe'), 'num', 'higher'],
+    ['Sortino ratio', num(s, 'sortino'), num(b, 'sortino'), 'num', 'higher'],
   ]
+  const verdict = (strat: number | null, bench: number | null, better: 'higher' | 'lower') => {
+    if (strat === null || bench === null || Math.abs(strat - bench) < 1e-9) return ''
+    const won = better === 'higher' ? strat > bench : strat < bench
+    return won ? ' · better' : ' · worse'
+  }
 
   return (
     <div className="overflow-x-auto">
@@ -80,7 +88,7 @@ function ComparisonTable({ run }: { run: BacktestRun }) {
           </tr>
         </thead>
         <tbody>
-          {rows.map(([label, strat, bench, fmt]) => (
+          {rows.map(([label, strat, bench, fmt, better]) => (
             <tr key={label} className="border-t border-border">
               <th scope="row" className="py-2 text-left font-normal text-muted-foreground">{label}</th>
               <td className="py-2 text-right font-medium">{fmt === 'pct' ? pct(strat) : fixed(strat)}</td>
@@ -91,6 +99,7 @@ function ComparisonTable({ run }: { run: BacktestRun }) {
                   : strat === null || bench === null
                     ? '—'
                     : `${strat - bench >= 0 ? '+' : '−'}${Math.abs(strat - bench).toFixed(2)}`}
+                {verdict(strat, bench, better)}
               </td>
             </tr>
           ))}
@@ -312,6 +321,7 @@ export function BacktestPanel({
   const totalReturn = num(s, 'total_return')
   const benchReturn = num(b, 'total_return')
   const beat = totalReturn !== null && benchReturn !== null && totalReturn > benchReturn
+  const worstLoss = num(s, 'worst_loss_r')
   const age = monthsBetween(run.end_date)
 
   return (
@@ -332,9 +342,15 @@ export function BacktestPanel({
         }
         action={
           totalReturn !== null && benchReturn !== null && (
-            <Badge tone="outline">
-              {beat ? 'Beat' : 'Trailed'} SPY's total return by {formatPoints(Math.abs(totalReturn - benchReturn) * 100).replace(/^[+−]/, '')}
-            </Badge>
+            // A sentence, so it reads as text rather than an 11px badge.
+            <span className="text-[13px] text-muted-foreground tnum">
+              Total return{' '}
+              <span className="font-medium text-foreground">
+                {formatPoints(Math.abs(totalReturn - benchReturn) * 100).replace(/^[+−]/, '')}{' '}
+                {beat ? 'ahead of' : 'behind'}
+              </span>{' '}
+              SPY
+            </span>
           )
         }
       />
@@ -373,6 +389,7 @@ export function BacktestPanel({
             label="Time in market"
             value={pct(num(s, 'time_in_market'))}
             sub={`average exposure ${pct(num(s, 'avg_gross_exposure'))}`}
+            info="Time in market: the share of days with any position open. Average exposure: how much of the account those positions used, on average."
           />
         </div>
 
@@ -414,10 +431,10 @@ export function BacktestPanel({
             <AlertTriangle size={14} className="text-destructive" aria-hidden="true" />
             Risk model reality check
           </h3>
-          <p className="max-w-prose text-[13px] text-muted-foreground mt-1.5 leading-relaxed">
+          <p className="max-w-[56ch] text-[13px] text-muted-foreground mt-1.5 leading-relaxed">
             <Figure>{pct(num(s, 'pct_losses_worse_than_1r'))}</Figure> of losing trades lost more than the{' '}
             {pct(num(s, 'risk_fraction') ?? 0.01, 0)} they were sized to risk; the worst lost{' '}
-            <Figure>{`${fixed(num(s, 'worst_loss_r'))}×`}</Figure> its intended risk. Position sizing
+            <Figure>{`${fixed(worstLoss === null ? null : Math.abs(worstLoss))}×`}</Figure> its intended risk. Position sizing
             assumes a stop the strategy doesn't place: the only exit is the Donchian breakdown, so a gap
             through it costs whatever it costs.
           </p>

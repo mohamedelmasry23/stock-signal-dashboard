@@ -54,7 +54,7 @@ function withQueued(account: Account | null, holdings: Holding[], q: QueuedActio
   // A partial sale takes out only the sold share of the position's value.
   const value =
     q.whole || held?.shares == null || q.amount == null ? full : full * (q.amount / held.shares)
-  const cash = account.cash_balance + (q.proceeds ?? 0)
+  const cash = account.cash_balance + (q.proceeds ?? 0) + (q.refund ?? 0)
   const positions = account.positions_value - value
   const equity = account.equity_source === 'derived' ? positions + cash : account.equity
   return {
@@ -92,18 +92,65 @@ function UndoToast({
       onPointerLeave={onResume}
       className="pointer-events-auto flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-border bg-popover px-4 py-2.5 text-[13px] tnum shadow-[0_8px_24px_-8px_rgb(0_0_0_/_0.35)]"
     >
+      {/* Present tense until it's sent: "Sold" before the request leaves
+          would claim something that hasn't happened yet. */}
       <span>
         {action.kind === 'sell'
           ? action.whole || action.amount == null
-            ? 'Sold'
-            : `Sold ${formatShares(action.amount)} of`
-          : 'Deleted'}{' '}
+            ? 'Recording the sale of'
+            : `Recording the sale of ${formatShares(action.amount)}`
+          : 'Deleting'}{' '}
         <span className="font-mono font-medium">{action.ticker}</span>
         {action.proceeds != null && (
           <span className="text-muted-foreground"> · {formatMoney(action.proceeds, 2)} to cash</span>
         )}
+        {action.refund != null && (
+          <span className="text-muted-foreground"> · {formatMoney(action.refund, 2)} back to cash</span>
+        )}
+        <span className="text-muted-foreground">…</span>
       </span>
       <Button ref={button} variant="secondary" onClick={onUndo}>
+        Undo
+      </Button>
+    </div>
+  )
+}
+
+/**
+ * After a buy is recorded: what it did, and a way back. A buy commits at
+ * once (the holding has to exist for the page to show it), so its undo
+ * deletes the holding and returns the cash it paid.
+ */
+function BuyToast({
+  buy,
+  onUndo,
+  onDismiss,
+}: {
+  buy: { ticker: string; paid: number | null }
+  onUndo: () => void
+  onDismiss: () => void
+}) {
+  const [paused, setPaused] = useState(false)
+  useEffect(() => {
+    if (paused) return
+    const t = window.setTimeout(onDismiss, 10_000)
+    return () => window.clearTimeout(t)
+  }, [paused, onDismiss, buy])
+
+  return (
+    <div
+      role="status"
+      onPointerEnter={() => setPaused(true)}
+      onPointerLeave={() => setPaused(false)}
+      onFocus={() => setPaused(true)}
+      onBlur={() => setPaused(false)}
+      className="pointer-events-auto flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-border bg-popover px-4 py-2.5 text-[13px] tnum shadow-[0_8px_24px_-8px_rgb(0_0_0_/_0.35)]"
+    >
+      <span>
+        Recorded a buy of <span className="font-mono font-medium">{buy.ticker}</span>
+        {buy.paid != null && <span className="text-muted-foreground"> · {formatMoney(buy.paid, 2)} from cash</span>}
+      </span>
+      <Button variant="secondary" onClick={onUndo}>
         Undo
       </Button>
     </div>
@@ -169,6 +216,8 @@ export default function App() {
   // direction to fail in. The timer pauses while the Undo control is
   // hovered (WCAG 2.2.1).
   const [queued, setQueued] = useState<QueuedAction | null>(null)
+  // The buy just recorded, while its Undo is on offer.
+  const [lastBuy, setLastBuy] = useState<{ ticker: string; paid: number | null } | null>(null)
   const queuedRef = useRef<QueuedAction | null>(null)
   const undoTimer = useRef<{ id: number | null; remaining: number; startedAt: number }>({
     id: null,
@@ -377,6 +426,8 @@ export default function App() {
       setBusyTicker(ticker)
       try {
         await api.addHolding(ticker, shares, paidFromCash)
+        // Every buy can be taken back; one that paid from cash returns it.
+        if (paidFromCash != null) setLastBuy({ ticker, paid: paidFromCash })
         await Promise.all([loadHoldingsAndAccount(true), track('candidates', api.entryCandidates(10), setCandidates, 'Could not load breakouts.')])
         if (route.ticker === ticker) void loadDetail()
       } finally {
@@ -387,10 +438,10 @@ export default function App() {
   )
 
   const addFromForm = useCallback(
-    async (ticker: string, shares: number | null) => {
+    async (ticker: string, shares: number | null, paidFromCash: number | null = null) => {
       setAddError(null)
       try {
-        await addHolding(ticker, shares)
+        await addHolding(ticker, shares, paidFromCash)
       } catch (e) {
         setAddError(message(e, 'Could not add that ticker.'))
         throw e // tells the form not to clear its fields
@@ -405,7 +456,7 @@ export default function App() {
       setBusyTicker(ticker)
       try {
         if (action.kind === 'sell') await api.sellHolding(ticker, action.price, action.toCash, action.amount)
-        else await api.removeHolding(ticker)
+        else await api.removeHolding(ticker, action.refund != null)
         setRowErrors((e) => {
           const next = { ...e }
           delete next[ticker]
@@ -488,9 +539,58 @@ export default function App() {
 
   const deleteHolding = useCallback(
     (ticker: string) =>
-      queue({ kind: 'delete', ticker, price: null, toCash: false, proceeds: null, amount: null, whole: true }),
-    [queue],
+      queue({
+        kind: 'delete',
+        ticker,
+        price: null,
+        toCash: false,
+        proceeds: null,
+        amount: null,
+        whole: true,
+        // A holding recorded as a paid buy gives its cash back when it's
+        // deleted as a mistake.
+        refund: holdings.find((h) => h.ticker === ticker)?.paid_from_cash ?? null,
+      }),
+    [queue, holdings],
   )
+
+  const undoBuy = useCallback(async () => {
+    const buy = lastBuy
+    if (!buy) return
+    setLastBuy(null)
+    setBusyTicker(buy.ticker)
+    try {
+      await api.removeHolding(buy.ticker, true)
+    } catch (e) {
+      setRowErrors((prev) => ({ ...prev, [buy.ticker]: message(e, 'Could not undo the buy.') }))
+    } finally {
+      setBusyTicker(null)
+      await Promise.all([
+        loadHoldingsAndAccount(true),
+        track('candidates', api.entryCandidates(10), setCandidates, 'Could not load breakouts.'),
+      ])
+      if (route.ticker === buy.ticker) void loadDetail()
+    }
+  }, [lastBuy, loadHoldingsAndAccount, track, route.ticker, loadDetail])
+  const dismissBuy = useCallback(() => setLastBuy(null), [])
+
+  // Closing the tab inside an undo window used to drop the sale or delete
+  // silently while the toast had already announced it. Send it on the way
+  // out instead; keepalive lets the request outlive the page.
+  useEffect(() => {
+    const flush = () => {
+      const action = queuedRef.current
+      if (!action) return
+      queuedRef.current = null
+      if (action.kind === 'sell') {
+        void api.sellHolding(action.ticker, action.price, action.toCash, action.amount, true).catch(() => {})
+      } else {
+        void api.removeHolding(action.ticker, action.refund != null, true).catch(() => {})
+      }
+    }
+    window.addEventListener('pagehide', flush)
+    return () => window.removeEventListener('pagehide', flush)
+  }, [])
 
   const sellHolding = useCallback(
     (ticker: string, price: number | null, toCash: boolean, amount: number | null) => {
@@ -499,7 +599,7 @@ export default function App() {
       const whole = amount == null || held?.shares == null || amount >= held.shares - 1e-9
       const proceeds = toCash && price != null && sold != null ? sold * price : null
       // A whole-position sale needs no amount on the wire.
-      queue({ kind: 'sell', ticker, price, toCash, proceeds, amount: whole ? null : amount, whole })
+      queue({ kind: 'sell', ticker, price, toCash, proceeds, amount: whole ? null : amount, whole, refund: null })
     },
     [queue, holdings],
   )
@@ -630,7 +730,7 @@ export default function App() {
               <div className="mb-6">
                 <h1 className="text-2xl font-semibold tracking-tight">Research</h1>
                 <p className="text-[13px] text-muted-foreground mt-1 max-w-prose">
-                  How the strategy behind tonight's orders has done over a decade of history, and what
+                  How the strategy behind these orders has done over a decade of history, and what
                   it would have cost to follow.
                 </p>
               </div>
@@ -667,7 +767,8 @@ export default function App() {
                 account={shownAccount}
                 asOf={status?.signals_as_of ?? null}
                 breakoutsTotal={status?.breakouts_total ?? null}
-                loading={firstLoad('holdings') || firstLoad('candidates')}
+                holdingsLoading={firstLoad('holdings')}
+                candidatesLoading={firstLoad('candidates')}
                 holdingsError={errors.holdings ?? null}
                 candidatesError={errors.candidates ?? null}
                 busyTicker={busyTicker}
@@ -686,6 +787,7 @@ export default function App() {
                 rowErrors={rowErrors}
                 addError={addError}
                 universe={universe}
+                cash={shownAccount?.cash_balance ?? null}
                 onAdd={addFromForm}
                 onSell={sellHolding}
                 onDelete={deleteHolding}
@@ -720,9 +822,11 @@ export default function App() {
                     <span className="hidden pointer-fine:inline">
                       <Kbd>/</Kbd> add a holding
                     </span>
-                    <span className="hidden pointer-fine:inline">
-                      <Kbd>j</Kbd> <Kbd>k</Kbd> step through buys
-                    </span>
+                    {candidates.length > 0 && (
+                      <span className="hidden pointer-fine:inline">
+                        <Kbd>j</Kbd> <Kbd>k</Kbd> step through buys
+                      </span>
+                    )}
                   </>
                 ) : (
                   <span className="hidden pointer-fine:inline">
@@ -746,9 +850,12 @@ export default function App() {
       </div>
 
       <div aria-live="polite" className="fixed inset-x-0 bottom-4 z-40 flex justify-center px-4 pointer-events-none">
-        {queued && (
-          <UndoToast action={queued} onUndo={cancelQueued} onPause={pauseUndo} onResume={resumeUndo} />
-        )}
+        <div className="flex flex-col items-center gap-2">
+          {lastBuy && <BuyToast buy={lastBuy} onUndo={() => void undoBuy()} onDismiss={dismissBuy} />}
+          {queued && (
+            <UndoToast action={queued} onUndo={cancelQueued} onPause={pauseUndo} onResume={resumeUndo} />
+          )}
+        </div>
       </div>
     </div>
   )

@@ -105,6 +105,7 @@ def _holding_out(
             else None
         ),
         market_value=(h.shares * price) if (h.shares is not None and price is not None) else None,
+        paid_from_cash=h.paid_from_cash,
     )
 
 
@@ -210,8 +211,14 @@ def add_holding(payload: schemas.HoldingCreate, db: Session = Depends(get_db)):
             )
         settings.cash_balance = round(cash - payload.paid_from_cash, 2)
         settings.updated_at = utcnow()
+        settings.cash_set_at = utcnow()
 
-    h = models.Holding(ticker=ticker, shares=payload.shares, added_at=utcnow())
+    h = models.Holding(
+        ticker=ticker,
+        shares=payload.shares,
+        added_at=utcnow(),
+        paid_from_cash=round(payload.paid_from_cash, 2) if payload.paid_from_cash else None,
+    )
     db.add(h)
     db.commit()
     db.refresh(h)
@@ -251,11 +258,20 @@ def update_holding(ticker: str, payload: schemas.HoldingUpdate, db: Session = De
     status_code=204,
     dependencies=[Depends(require_write_access)],
 )
-def remove_holding(ticker: str, db: Session = Depends(get_db)):
+def remove_holding(ticker: str, refund: bool = False, db: Session = Depends(get_db)):
+    """Deletes a holding recorded by mistake. With `?refund=true`, the cash
+    its buy took (if it was recorded as paid from cash) goes back, so a
+    mistaken buy leaves the account as it was. A real sale is POST .../sell.
+    """
     ticker = ticker.upper()
     h = db.query(models.Holding).filter(models.Holding.ticker == ticker).first()
     if not h:
         raise HTTPException(404, f"{ticker} not found in holdings")
+    if refund and h.paid_from_cash:
+        settings = get_settings(db)
+        settings.cash_balance = round((settings.cash_balance or 0.0) + h.paid_from_cash, 2)
+        settings.updated_at = utcnow()
+        settings.cash_set_at = utcnow()
     db.delete(h)
     db.commit()
     return None
@@ -301,10 +317,15 @@ def sell_holding(ticker: str, payload: schemas.HoldingSell, db: Session = Depend
         proceeds = round(sold * payload.price, 2)
         settings.cash_balance = round((settings.cash_balance or 0.0) + proceeds, 2)
         settings.updated_at = utcnow()
+        settings.cash_set_at = utcnow()
 
     remaining = None
     if payload.amount is not None and h.shares - payload.amount > 1e-9:
         remaining = round(h.shares - payload.amount, 8)
+        # What the rest cost, so a later "delete as a mistake" can't
+        # refund money a sale already returned.
+        if h.paid_from_cash:
+            h.paid_from_cash = round(h.paid_from_cash * remaining / h.shares, 2)
         h.shares = remaining
     else:
         db.delete(h)
@@ -455,6 +476,9 @@ def _account_out(db: Session, prices: Optional[dict] = None) -> schemas.AccountO
         risk_dollars=settings.risk_fraction * equity,
         unvalued_holdings=unvalued,
         live=bool(prices),
+        # Databases from before cash_set_at existed carry no timestamp, but
+        # a non-zero balance was plainly entered by someone.
+        cash_set=settings.cash_set_at is not None or bool(settings.cash_balance),
     )
 
 
@@ -489,6 +513,8 @@ def update_account(payload: schemas.AccountUpdate, db: Session = Depends(get_db)
     for key in ("cash_balance", "risk_fraction", "equity_override"):
         if key in fields:
             setattr(settings, key, fields[key])
+    if "cash_balance" in fields:
+        settings.cash_set_at = utcnow()
 
     # Guard the non-nullable columns: `{"cash_balance": null}` is a
     # well-formed PATCH that would otherwise write NULL into a NOT NULL

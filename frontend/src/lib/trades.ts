@@ -10,4 +10,6 @@ export interface QueuedAction {
   amount: number | null
   /** Whether that is the whole position, so the row can say which. */
   whole: boolean
+  /** For a delete: return the cash the holding's buy paid. */
+  refund: number | null
 }

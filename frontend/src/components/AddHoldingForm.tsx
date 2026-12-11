@@ -1,19 +1,28 @@
 import { Plus } from 'lucide-react'
 import { useId, useState } from 'react'
-import { Button, Input } from './ui'
+import { formatMoney } from '../lib/format'
+import { Button, Input, cn } from './ui'
 
 /**
- * Track something you already own. `id="add-ticker"` is what the `/`
- * shortcut focuses.
+ * Add a holding: either something already owned (cash untouched), or a buy
+ * just made (paid from cash, like Record buy). `id="add-ticker"` is what the
+ * `/` shortcut focuses.
+ *
+ * The "bought it" mode exists because Record buy only lives on tonight's
+ * breakout rows and on ticker pages; on a night with no breakouts, this
+ * morning's fill from yesterday's list had nowhere to be recorded with cash
+ * moving.
  */
 export function AddHoldingForm({
   onAdd,
   error,
   universe,
+  cash,
 }: {
-  onAdd: (ticker: string, shares: number | null) => Promise<void>
+  onAdd: (ticker: string, shares: number | null, paidFromCash?: number | null) => Promise<void>
   error: string | null
   universe: string[]
+  cash: number | null
 }) {
   const listId = useId()
   // Set when the typed ticker isn't in the scan list: the next submit of
@@ -21,18 +30,37 @@ export function AddHoldingForm({
   const [unknownOk, setUnknownOk] = useState<string | null>(null)
   const [ticker, setTicker] = useState('')
   const [amount, setAmount] = useState('')
+  const [bought, setBought] = useState(false)
+  const [price, setPrice] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [invalid, setInvalid] = useState<string | null>(null)
+
+  const amountNum = amount.trim() === '' ? null : Number(amount)
+  const priceNum = price.trim() === '' ? null : Number(price.replace(/[$,]/g, ''))
+  const cost =
+    bought && amountNum != null && priceNum != null && !Number.isNaN(amountNum) && !Number.isNaN(priceNum)
+      ? amountNum * priceNum
+      : null
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     const t = ticker.trim().toUpperCase()
     if (!t || submitting) return
 
-    const parsed = amount.trim() === '' ? null : Number(amount)
-    if (parsed !== null && (Number.isNaN(parsed) || parsed < 0)) {
+    if (amountNum !== null && (Number.isNaN(amountNum) || amountNum < 0)) {
       setInvalid('Enter an amount of 0 or more, or leave it empty.')
       return
+    }
+    if (bought) {
+      if (amountNum == null || amountNum <= 0) return setInvalid('Enter how much you bought.')
+      if (priceNum == null || Number.isNaN(priceNum) || priceNum <= 0) {
+        return setInvalid('Enter the price you paid, above 0.')
+      }
+      if (cash != null && cost != null && cost > cash + 0.005) {
+        return setInvalid(
+          `That's ${formatMoney(cost, 2)} but cash is ${formatMoney(cash, 2)}. Set your cash first, or untick "I just bought it" to record it without touching cash.`,
+        )
+      }
     }
     // A typo used to become a permanent "no signal yet" row. Ask once.
     if (universe.length > 0 && !universe.includes(t) && unknownOk !== t) {
@@ -44,11 +72,12 @@ export function AddHoldingForm({
 
     setSubmitting(true)
     try {
-      await onAdd(t, parsed)
+      await onAdd(t, amountNum, bought && cost != null ? Math.round(cost * 100) / 100 : null)
       // Only clear on success, so a rejected ticker (duplicate, typo) stays
       // in the field to be corrected rather than vanishing.
       setTicker('')
       setAmount('')
+      setPrice('')
       setUnknownOk(null)
     } catch {
       // onAdd rethrows purely to skip the clear above; the message is already
@@ -64,7 +93,11 @@ export function AddHoldingForm({
 
   return (
     <div className="px-5 py-3 border-t border-border">
-      <form onSubmit={handleSubmit} className="flex flex-wrap items-center gap-2" aria-label="Add something you already own">
+      <form
+        onSubmit={handleSubmit}
+        className="flex flex-wrap items-center gap-2"
+        aria-label={bought ? 'Record a buy you just made' : 'Add something you already own'}
+      >
         <Input
           id="add-ticker"
           value={ticker}
@@ -96,34 +129,66 @@ export function AddHoldingForm({
             setInvalid(null)
           }}
           placeholder="Amount (shares or oz)"
-          aria-label="Amount held, in shares or troy ounces"
+          aria-label="Amount, in shares or troy ounces"
           inputMode="decimal"
-          aria-invalid={invalid ? true : undefined}
           className="w-44 tnum"
         />
+        {bought && (
+          <Input
+            value={price}
+            onChange={(e) => {
+              setPrice(e.target.value)
+              setInvalid(null)
+            }}
+            placeholder="Price paid"
+            aria-label="Price paid per share or ounce"
+            inputMode="decimal"
+            className="w-28 tnum"
+          />
+        )}
         <Button type="submit" variant="secondary" disabled={!ticker.trim() || submitting}>
           <Plus size={13} aria-hidden="true" />
-          Add to holdings
+          {bought ? 'Record buy' : 'Add to holdings'}
         </Button>
+        <label
+          className={cn(
+            'flex items-center gap-2 text-xs cursor-pointer pointer-coarse:min-h-11',
+            !bought && 'text-muted-foreground',
+          )}
+        >
+          <input
+            type="checkbox"
+            checked={bought}
+            onChange={(e) => {
+              setBought(e.target.checked)
+              setInvalid(null)
+            }}
+            className="size-3.5"
+          />
+          I just bought it: pay from cash
+        </label>
         {unknownTicker && (
           <span role="status" className="basis-full text-xs">
             <span className="font-medium">{unknownOk} isn't in the scan list.</span>{' '}
             <span className="text-muted-foreground">
               Check the spelling. If it's a real Yahoo symbol it still gets a signal on the next run;
-              press Add to holdings again to add it.
+              press the button again to add it.
             </span>
           </span>
         )}
         {!message && !unknownTicker && (
-          // Two ways to add a position move cash differently; say which
-          // this one is before it inflates equity.
-          <span className="basis-full text-xs text-muted-foreground">
-            For something you already own; cash doesn't change. To record a new purchase, use Record
-            buy on its row or chart.
+          // Says which kind of add this is before it moves (or doesn't move)
+          // cash.
+          <span className="basis-full text-xs text-muted-foreground tnum">
+            {bought
+              ? cost != null
+                ? `Takes ${formatMoney(cost, 2)} out of cash${cash != null ? ` (${formatMoney(cash, 2)} now)` : ''}.`
+                : 'Enter the amount and price; the cost comes out of cash.'
+              : "For something you already own; cash doesn't change."}
           </span>
         )}
         {message && (
-          <span role="alert" className="text-xs text-destructive">
+          <span role="alert" className="basis-full text-xs text-destructive">
             {message}
           </span>
         )}
