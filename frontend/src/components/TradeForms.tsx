@@ -32,6 +32,7 @@ export function RecordBuyForm({
   suggested,
   price,
   cash,
+  cashSet = true,
   priceHint,
   onSetCash,
   busy,
@@ -44,6 +45,8 @@ export function RecordBuyForm({
   /** Last close: a placeholder for the fill, which is the next open. */
   price: number | null
   cash: number | null
+  /** False when nobody has entered a balance: $0 then means "unknown". */
+  cashSet?: boolean
   /** Says where the pre-filled price came from and what to enter instead;
    *  depends on whether the open it was meant for has happened yet. */
   priceHint: string
@@ -149,13 +152,15 @@ export function RecordBuyForm({
             ? `Pay from cash (${formatMoney(cash)} available)`
             : cash == null
               ? 'Cash unknown'
-              : `Cash ${formatMoney(cash)} can't cover it; cash won't change`}
+              : !cashSet
+                ? "Cash isn't set; cash won't change"
+                : `Cash ${formatMoney(cash)} can't cover it; cash won't change`}
         </label>
         {!affordable && cost != null && onSetCash && (
           // Recording an unaffordable buy without touching cash inflates
           // equity by the whole purchase; offer the fix in place.
           <Button variant="ghost" onClick={onSetCash} className="self-start px-2 py-1">
-            Add cash first
+            {cashSet ? 'Add cash first' : 'Set cash first'}
           </Button>
         )}
       </div>
@@ -188,6 +193,8 @@ export function RecordSaleForm({
   amount,
   price,
   priceHint,
+  cashSet = true,
+  onSetCash,
   busy,
   onConfirm,
   onCancel,
@@ -197,6 +204,10 @@ export function RecordSaleForm({
   amount: number | null
   /** Live price if there is one, else the last close. */
   price: number | null
+  /** False when nobody has entered a balance. Proceeds then default to NOT
+   *  going to cash: they'd silently become the whole cash record. */
+  cashSet?: boolean
+  onSetCash?: () => void
   /** Where the pre-filled price came from (see salePriceHint). */
   priceHint: string
   busy: boolean
@@ -208,7 +219,7 @@ export function RecordSaleForm({
   const [priceDraft, setPriceDraft] = useState(price == null ? '' : decimals(price))
   // Defaults to the whole position; less records a partial sale.
   const [amountDraft, setAmountDraft] = useState(amount == null ? '' : String(amount))
-  const [toCash, setToCash] = useState(amount != null)
+  const [toCash, setToCash] = useState(amount != null && cashSet)
   const [error, setError] = useState<string | null>(null)
   const first = useRef<HTMLInputElement>(null)
   const unit = unitFor(ticker)
@@ -304,8 +315,17 @@ export function RecordSaleForm({
             onChange={(e) => setToCash(e.target.checked)}
             className="size-3.5"
           />
-          {amount == null ? "No amount recorded, so cash won't change" : 'Add the proceeds to cash'}
+          {amount == null
+            ? "No amount recorded, so cash won't change"
+            : cashSet
+              ? 'Add the proceeds to cash'
+              : `Cash isn't set; this would start it at ${formatMoney(proceeds, 2)}`}
         </label>
+        {amount != null && !cashSet && onSetCash && (
+          <Button variant="ghost" onClick={onSetCash} className="self-start px-2 py-1">
+            Set cash first
+          </Button>
+        )}
       </div>
       <div className="flex items-center gap-1.5 ml-auto">
         <Button type="submit" disabled={busy}>

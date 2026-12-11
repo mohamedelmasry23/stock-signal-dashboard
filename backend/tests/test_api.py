@@ -506,3 +506,15 @@ def test_a_non_zero_balance_counts_as_set_even_without_a_timestamp(client, db):
     db.commit()
 
     assert client.get("/api/account").json()["cash_set"] is True
+
+
+def test_a_sale_credit_alone_does_not_mark_cash_as_set(client, db):
+    """With no balance ever entered, a sale's proceeds would otherwise
+    become the whole cash record and read as a confident, entered figure."""
+    from app.account import get_settings
+
+    client.post("/api/holdings", json={"ticker": "GLD", "shares": 1})
+    client.post("/api/holdings/GLD/sell", json={"price": 50.0})
+
+    db.expire_all()
+    assert get_settings(db).cash_set_at is None

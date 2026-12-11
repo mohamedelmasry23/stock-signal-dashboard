@@ -261,8 +261,18 @@ export function AccountPanel({
           >
             {formatMoney(account.equity)}
           </span>
-          <span className="text-xs text-muted-foreground">({sourceLabel[account.equity_source]})</span>
-          <InfoTip label="equity">{sourceHint[account.equity_source]}</InfoTip>
+          {/* "holdings + cash" with no cash entered claimed an input that
+              isn't there; say what the figure actually is. */}
+          <span className="text-xs text-muted-foreground">
+            ({account.equity_source === 'derived' && !account.cash_set
+              ? "holdings only; cash not set"
+              : sourceLabel[account.equity_source]})
+          </span>
+          <InfoTip label="equity">
+            {account.equity_source === 'derived' && !account.cash_set
+              ? 'Market value of your holdings only: no cash balance has been entered, so none is counted. Sizes and the risk per position grow once you set your cash.'
+              : sourceHint[account.equity_source]}
+          </InfoTip>
         </span>
         <span>
           <span className="text-muted-foreground">Cash </span>

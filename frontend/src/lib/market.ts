@@ -101,8 +101,14 @@ export function weekdayDay(iso: string): string {
 /** Where a buy form's pre-filled price comes from, and what to enter
  *  instead — before the open it's a placeholder for the coming fill, after
  *  it the fill has happened and only the real price will do. */
-export function buyPriceHint(asOf: string | null, now = new Date()): string {
+export function buyPriceHint(asOf: string | null, now = new Date(), breakoutOf: string | null = null): string {
   if (!asOf) return 'Pre-filled with the last close; enter what you actually paid.'
+  // Recording a fill from an earlier list (yesterday's breakout bought this
+  // morning): that open has happened, so don't talk about a future one.
+  if (breakoutOf && breakoutOf < asOf) {
+    const filled = weekdayDay(nextSession(breakoutOf)).split(' ')[0]
+    return `Pre-filled with the ${shortDay(asOf)} close; it broke out at the ${shortDay(breakoutOf)} close, so enter what you paid at ${filled}'s open.`
+  }
   const session = nextSession(asOf)
   const day = weekdayDay(session).split(' ')[0]
   return openHasPassed(session, now)

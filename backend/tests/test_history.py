@@ -466,3 +466,32 @@ def test_todays_bar_is_still_trading_before_the_settle_cutoff(client, db, monkey
     db.commit()
 
     assert client.get("/api/ticker/AAA?range=MAX").json()["partial_last_bar"] is True
+
+
+
+def test_a_frame_behind_the_stored_session_is_refetched_sooner(monkeypatch):
+    """Yahoo's per-ticker history can lag the batch download by hours; a
+    frame that ends before the signals' session mustn't be kept 15 minutes."""
+    from datetime import timedelta
+
+    from app import timeutil
+
+    calls = []
+    old = pd.DataFrame(
+        {"Open": [1.0] * 80, "High": [1.0] * 80, "Low": [1.0] * 80, "Close": [1.0] * 80, "Volume": [1] * 80},
+        index=pd.bdate_range(end="2026-12-09", periods=80),
+    )
+    monkeypatch.setattr(history, "_fetch_history", lambda t: calls.append(t) or old)
+    history.clear_cache()
+
+    history.get_history("AAA")
+    assert len(calls) == 1
+    # Not behind anything it was told about: served from cache.
+    history.get_history("AAA")
+    assert len(calls) == 1
+
+    # Told the signals are through Dec 10, and the frame is two minutes old.
+    cached = history._cache["AAA"]
+    history._cache["AAA"] = history.History(cached.ticker, cached.frame, cached.fetched_at - timedelta(minutes=2))
+    history.get_history("AAA", expect_through=date(2026, 12, 10))
+    assert len(calls) == 2

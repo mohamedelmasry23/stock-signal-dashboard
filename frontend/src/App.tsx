@@ -718,6 +718,7 @@ export default function App() {
               onRangeChange={setDetailRange}
               onBack={() => goTo('dashboard')}
               cash={shownAccount?.cash_balance ?? null}
+              cashSet={shownAccount?.cash_set ?? true}
               queued={queued?.ticker === route.ticker}
               onAdd={addHolding}
               onSell={sellHolding}
@@ -788,6 +789,9 @@ export default function App() {
                 addError={addError}
                 universe={universe}
                 cash={shownAccount?.cash_balance ?? null}
+                cashSet={shownAccount?.cash_set ?? true}
+                onSetCash={() => setEditCashRequest((n) => n + 1)}
+                positionsValue={shownAccount?.positions_value ?? null}
                 onAdd={addFromForm}
                 onSell={sellHolding}
                 onDelete={deleteHolding}

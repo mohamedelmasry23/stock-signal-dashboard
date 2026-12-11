@@ -113,37 +113,54 @@ export function Header({
         {loading && !status ? (
           <Skeleton className="h-3 w-40" />
         ) : status ? (
-          // Each segment stays on one line; the line wraps between them.
-          <p className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground tnum [&>span]:whitespace-nowrap">
-            <span>
-              {asOf ? `${shortDay(asOf)} close` : 'No signals yet'}
-              {' · ran '}
-              <time dateTime={status.signals_last_updated ?? undefined}>
-                {relativeTime(status.signals_last_updated)}
-              </time>
-            </span>
-            {scanned != null && universe > 0 && (
-              <span className={cn(partialRun && 'text-destructive font-medium')}>
-                · {scanned.toLocaleString()}/{universe.toLocaleString()} scanned
-              </span>
-            )}
-            {/* The (i) rides with the last segment so a wrap never leaves it
-                alone on its own line. */}
-            <span className="inline-flex items-center gap-1.5">
-              {pricesAt != null && (
+          // Each segment stays on one line; the line wraps between them. The
+          // "·" is drawn before every segment and the row is pulled left by
+          // its width under a clip, so whichever segment starts a line loses
+          // its dot instead of leading with an orphaned one.
+          <span className="flex items-center gap-1.5 min-w-0">
+            <span className="overflow-x-clip min-w-0">
+              <span
+                className={cn(
+                  'flex flex-wrap items-center gap-y-0.5 -ml-4 text-xs text-muted-foreground tnum',
+                  "[&>span]:whitespace-nowrap [&>span]:before:content-['·'] [&>span]:before:inline-block [&>span]:before:w-4 [&>span]:before:text-center",
+                )}
+              >
+                <span>{asOf ? `${shortDay(asOf)} close` : 'No signals yet'}</span>
                 <span>
-                  · prices{' '}
-                  {new Date(pricesAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}
+                  {'ran '}
+                  <time dateTime={status.signals_last_updated ?? undefined}>
+                    {relativeTime(status.signals_last_updated)}
+                  </time>
                 </span>
-              )}
+                {scanned != null && universe > 0 && (
+                  <span className={cn(partialRun && 'text-destructive font-medium')}>
+                    {scanned.toLocaleString()}/{universe.toLocaleString()} scanned
+                  </span>
+                )}
+                {pricesAt != null && (
+                  <span>
+                    prices{' '}
+                    {/* New York time, like every other time on the page: the
+                        machine's own zone isn't the market's. */}
+                    {new Date(pricesAt).toLocaleTimeString('en-US', {
+                      hour: 'numeric',
+                      minute: '2-digit',
+                      timeZone: 'America/New_York',
+                    })}{' '}
+                    ET
+                  </span>
+                )}
+              </span>
+            </span>
+            {/* Outside the clip, so its popup isn't cut off; beside the
+                whole block, so a wrap never leaves it alone on a line. */}
             <InfoTip label="the last pipeline run" align="end">
               Signals are computed once a day after the US close, most recently at{' '}
               {absoluteTime(status.signals_last_updated)}. "Scanned" counts the tickers that run
               reached; below 95% of the universe, tonight's lists are missing names. Reload fetches
               current prices and the latest stored signals; it doesn't re-run the scan.
             </InfoTip>
-            </span>
-          </p>
+          </span>
         ) : null}
 
         {status?.demo_mode && <Badge tone="outline">Demo data</Badge>}

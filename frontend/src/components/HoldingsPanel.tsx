@@ -23,10 +23,15 @@ function AmountCell({
   holding,
   busy,
   onSave,
+  onDelete,
 }: {
   holding: Holding
   busy: boolean
   onSave: (amount: number | null) => void
+  /** Delete lives here, behind Edit, rather than beside Record sale on
+   *  every row: it's for a holding recorded by mistake, which is a
+   *  correction to the record, not a trade. */
+  onDelete: () => void
 }) {
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState('')
@@ -94,6 +99,19 @@ function AmountCell({
             {error}
           </span>
         )}
+        <Button
+          variant="destructiveGhost"
+          onClick={() => {
+            setEditing(false)
+            onDelete()
+          }}
+          disabled={busy}
+          aria-label={`Remove ${holding.ticker}: recorded by mistake, not sold`}
+          className="px-2 py-1 text-xs"
+        >
+          <Trash2 size={12} aria-hidden="true" />
+          Remove (recorded by mistake)
+        </Button>
       </span>
     )
   }
@@ -154,10 +172,14 @@ function HoldingRow({
   onDelete,
   onUpdateShares,
   onSelectTicker,
+  cashSet,
+  onSetCash,
 }: {
   holding: Holding
   busy: boolean
   error: string | null
+  cashSet: boolean
+  onSetCash: () => void
   onSell: (ticker: string, price: number | null, toCash: boolean, amount: number | null) => void
   onDelete: (ticker: string) => void
   onUpdateShares: (ticker: string, shares: number | null) => void
@@ -192,9 +214,10 @@ function HoldingRow({
             holding={holding}
             busy={busy}
             onSave={(amount) => onUpdateShares(holding.ticker, amount)}
+            onDelete={() => onDelete(holding.ticker)}
           />
         </td>
-        <td className="py-2.5 pl-4 text-right">
+        <td className="py-2.5 pl-2 sm:pl-4 text-right">
           {formatMoney(holding.market_value, 2)}
           {/* The amount, and its edit control, move under the value on a
               phone, where the amount column is hidden. */}
@@ -203,6 +226,7 @@ function HoldingRow({
               holding={holding}
               busy={busy}
               onSave={(amount) => onUpdateShares(holding.ticker, amount)}
+              onDelete={() => onDelete(holding.ticker)}
             />
           </span>
           {/* Today's move, too, where its column is hidden. */}
@@ -216,14 +240,14 @@ function HoldingRow({
           <span className="inline-flex items-center gap-1.5 justify-end">
             {trading && (
               <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
-                <span aria-hidden="true" className="size-1.5 rounded-full bg-positive" />
+                <span aria-hidden="true" className="size-1.5 rounded-full bg-foreground/70" />
                 <span className="sr-only">live</span>
               </span>
             )}
             {sig ? <DayChange pct={dayChangePct(holding)} live={isLive(holding)} /> : '—'}
           </span>
         </td>
-        <td className="py-2.5 pl-4 text-right">
+        <td className="py-2.5 pl-2 sm:pl-4 text-right">
           {sig == null ? (
             <span className="text-xs text-muted-foreground">no signal yet</span>
           ) : distance === null ? (
@@ -241,9 +265,11 @@ function HoldingRow({
             </>
           )}
         </td>
-        <td className="py-2 pr-5 pl-3 text-right whitespace-nowrap">
-          {/* Two different acts: a sale moves money to cash; delete is for
-              a holding that should never have been recorded. */}
+        {/* Narrower on a phone, with the label free to wrap, so the table
+            fits instead of scrolling sideways. */}
+        <td className="py-2 pr-2 pl-2 sm:pr-5 sm:pl-3 text-right sm:whitespace-nowrap">
+          {/* A sale moves money to cash. Deleting a holding recorded by
+              mistake is a different act; it lives behind the amount's Edit. */}
           <Button
             variant="ghost"
             onClick={() => setSelling((v) => !v)}
@@ -252,19 +278,9 @@ function HoldingRow({
             // The visible words lead the name, so voice control can say
             // what it sees (WCAG 2.5.3).
             aria-label={`Record sale: ${holding.ticker}`}
-            className="px-2 whitespace-nowrap"
+            className="px-1.5 sm:px-2 leading-tight sm:whitespace-nowrap"
           >
             Record sale
-          </Button>
-          <Button
-            variant="destructiveGhost"
-            onClick={() => onDelete(holding.ticker)}
-            disabled={busy}
-            aria-label={`Delete ${holding.ticker}: for a mistake, not a sale`}
-            title="Delete (for a mistake, not a sale)"
-            className="px-2"
-          >
-            <Trash2 size={13} aria-hidden="true" />
           </Button>
         </td>
       </tr>
@@ -276,6 +292,8 @@ function HoldingRow({
               amount={holding.shares}
               price={holding.quote?.price ?? sig?.close ?? null}
               priceHint={salePriceHint(holding.quote?.price != null, sig?.as_of_date ?? null)}
+              cashSet={cashSet}
+              onSetCash={onSetCash}
               busy={busy}
               onCancel={() => setSelling(false)}
               onConfirm={(price, toCash, amount) => {
@@ -307,6 +325,9 @@ export function HoldingsPanel({
   addError,
   universe,
   cash,
+  cashSet,
+  onSetCash,
+  positionsValue,
   onAdd,
   onSell,
   onDelete,
@@ -326,6 +347,11 @@ export function HoldingsPanel({
   /** Scanned tickers, for suggestions and the typo check. */
   universe: string[]
   cash: number | null
+  cashSet: boolean
+  onSetCash: () => void
+  /** The Account strip's figure, so the two totals on the page can't
+   *  disagree while live prices arrive from separate requests. */
+  positionsValue: number | null
   onAdd: (ticker: string, shares: number | null, paidFromCash?: number | null) => Promise<void>
   onSell: (ticker: string, price: number | null, toCash: boolean, amount: number | null) => void
   onDelete: (ticker: string) => void
@@ -351,7 +377,7 @@ export function HoldingsPanel({
   const live = queued ? holdings.filter((h) => h.ticker !== queued.ticker) : holdings
   const quoted = live.filter((h) => h.quote?.price != null)
   const trading = quoted.filter(isTrading)
-  const total = live.reduce((sum, h) => sum + (h.market_value ?? 0), 0)
+  const total = positionsValue ?? live.reduce((sum, h) => sum + (h.market_value ?? 0), 0)
 
   // One holding in session used to mark the whole panel "Live" — gold
   // futures at 21:00 ET made five closed equities read as moving. Live is
@@ -382,7 +408,7 @@ export function HoldingsPanel({
             <>
               {liveSummary}
               <InfoTip label="live prices" align="end">
-                Values and day changes come from Yahoo when you refresh. A green dot marks a ticker
+                Values and day changes come from Yahoo when you refresh. A dot marks a ticker
                 whose market is in its regular session right now; the rest show their last close.
                 Live prices change what a position is worth, never when it exits.
               </InfoTip>
@@ -413,12 +439,12 @@ export function HoldingsPanel({
               <tr className="border-b border-border">
                 <th scope="col" className="py-2 pl-5 font-normal text-left">Ticker</th>
                 <th scope="col" className="py-2 font-normal text-right hidden sm:table-cell">Amount</th>
-                <th scope="col" className="py-2 pl-4 font-normal text-right">Value</th>
+                <th scope="col" className="py-2 pl-2 sm:pl-4 font-normal text-right">Value</th>
                 <th scope="col" className="py-2 pl-4 font-normal text-right hidden md:table-cell">Today</th>
                 <th
                   scope="col"
                   aria-sort={byExit ? 'ascending' : undefined}
-                  className="py-2 pl-4 font-normal text-right"
+                  className="py-2 pl-2 sm:pl-4 font-normal text-right"
                 >
                   <span className="inline-flex items-center gap-1">
                     <button
@@ -446,7 +472,7 @@ export function HoldingsPanel({
                     </InfoTip>
                   </span>
                 </th>
-                <th scope="col" className="py-2 pr-5 font-normal">
+                <th scope="col" className="py-2 pr-2 sm:pr-5 font-normal">
                   <span className="sr-only">Actions</span>
                 </th>
               </tr>
@@ -465,6 +491,8 @@ export function HoldingsPanel({
                     onDelete={onDelete}
                     onUpdateShares={onUpdateShares}
                     onSelectTicker={onSelectTicker}
+                    cashSet={cashSet}
+                    onSetCash={onSetCash}
                   />
                 ),
               )}
@@ -473,7 +501,14 @@ export function HoldingsPanel({
         </div>
       )}
 
-      <AddHoldingForm onAdd={onAdd} error={addError} universe={universe} cash={cash} />
+      <AddHoldingForm
+        onAdd={onAdd}
+        error={addError}
+        universe={universe}
+        cash={cash}
+        cashSet={cashSet}
+        onSetCash={onSetCash}
+      />
     </Card>
   )
 }

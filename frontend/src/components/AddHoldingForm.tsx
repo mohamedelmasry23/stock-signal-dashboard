@@ -18,11 +18,17 @@ export function AddHoldingForm({
   error,
   universe,
   cash,
+  cashSet = true,
+  onSetCash,
 }: {
   onAdd: (ticker: string, shares: number | null, paidFromCash?: number | null) => Promise<void>
   error: string | null
   universe: string[]
   cash: number | null
+  /** False when nobody has entered a balance: $0 then means "unknown". */
+  cashSet?: boolean
+  /** Opens the cash editor in the Account strip. */
+  onSetCash?: () => void
 }) {
   const listId = useId()
   // Set when the typed ticker isn't in the scan list: the next submit of
@@ -58,7 +64,9 @@ export function AddHoldingForm({
       }
       if (cash != null && cost != null && cost > cash + 0.005) {
         return setInvalid(
-          `That's ${formatMoney(cost, 2)} but cash is ${formatMoney(cash, 2)}. Set your cash first, or untick "I just bought it" to record it without touching cash.`,
+          cashSet
+            ? `That's ${formatMoney(cost, 2)} but cash is ${formatMoney(cash, 2)}. Add cash first, or untick "I just bought it" to record it without touching cash.`
+            : `That's ${formatMoney(cost, 2)}, and cash isn't set yet. Set your cash first, or untick "I just bought it" to record it without touching cash.`,
         )
       }
     }
@@ -98,6 +106,25 @@ export function AddHoldingForm({
         className="flex flex-wrap items-center gap-2"
         aria-label={bought ? 'Record a buy you just made' : 'Add something you already own'}
       >
+        {/* The mode comes first: it decides which fields follow and what the
+            button does, so it shouldn't sit after the button it changes. */}
+        <label
+          className={cn(
+            'flex items-center gap-2 text-xs cursor-pointer pointer-coarse:min-h-11',
+            !bought && 'text-muted-foreground',
+          )}
+        >
+          <input
+            type="checkbox"
+            checked={bought}
+            onChange={(e) => {
+              setBought(e.target.checked)
+              setInvalid(null)
+            }}
+            className="size-3.5"
+          />
+          I just bought it: pay from cash
+        </label>
         <Input
           id="add-ticker"
           value={ticker}
@@ -150,23 +177,6 @@ export function AddHoldingForm({
           <Plus size={13} aria-hidden="true" />
           {bought ? 'Record buy' : 'Add to holdings'}
         </Button>
-        <label
-          className={cn(
-            'flex items-center gap-2 text-xs cursor-pointer pointer-coarse:min-h-11',
-            !bought && 'text-muted-foreground',
-          )}
-        >
-          <input
-            type="checkbox"
-            checked={bought}
-            onChange={(e) => {
-              setBought(e.target.checked)
-              setInvalid(null)
-            }}
-            className="size-3.5"
-          />
-          I just bought it: pay from cash
-        </label>
         {unknownTicker && (
           <span role="status" className="basis-full text-xs">
             <span className="font-medium">{unknownOk} isn't in the scan list.</span>{' '}
@@ -182,7 +192,9 @@ export function AddHoldingForm({
           <span className="basis-full text-xs text-muted-foreground tnum">
             {bought
               ? cost != null
-                ? `Takes ${formatMoney(cost, 2)} out of cash${cash != null ? ` (${formatMoney(cash, 2)} now)` : ''}.`
+                ? `Takes ${formatMoney(cost, 2)} out of cash${
+                    !cashSet ? " (cash isn't set yet)" : cash != null ? ` (${formatMoney(cash, 2)} now)` : ''
+                  }.`
                 : 'Enter the amount and price; the cost comes out of cash.'
               : "For something you already own; cash doesn't change."}
           </span>
@@ -191,6 +203,11 @@ export function AddHoldingForm({
           <span role="alert" className="basis-full text-xs text-destructive">
             {message}
           </span>
+        )}
+        {invalid && bought && cost != null && cash != null && cost > cash + 0.005 && onSetCash && (
+          <Button variant="ghost" onClick={onSetCash} className="px-2 py-1 -mt-1">
+            {cashSet ? 'Add cash' : 'Set cash'}
+          </Button>
         )}
       </form>
     </div>

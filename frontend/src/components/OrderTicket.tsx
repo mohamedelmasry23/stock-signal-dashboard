@@ -31,12 +31,16 @@ function SellLines({
   holdings,
   busyTicker,
   passed,
+  cashSet,
+  onSetCash,
   onSell,
   onSelectTicker,
 }: {
   holdings: Holding[]
   /** The open these exits were for has happened. */
   passed: boolean
+  cashSet: boolean
+  onSetCash: () => void
   busyTicker: string | null
   onSell: (ticker: string, price: number | null, toCash: boolean, amount: number | null) => void
   onSelectTicker: (ticker: string) => void
@@ -85,7 +89,7 @@ function SellLines({
                     : `${closest.d.pct.toFixed(1)}% above it`}
                   {/* The price that matters tomorrow evening. */}
                   {closest.h.signal?.donchian_low != null &&
-                    `; it exits on a close below ${formatPrice(closest.h.signal.donchian_low)}`}
+                    `; it exits on a close below ${formatMoney(closest.h.signal.donchian_low, 2)}`}
                   .
                 </span>
               </>
@@ -122,7 +126,7 @@ function SellLines({
                 <span className="text-muted-foreground">~{formatMoney(h.market_value)}</span>
               )}
               <span className="text-muted-foreground basis-full sm:basis-auto">
-                closed {formatPrice(s.close)}, below its exit level {formatPrice(s.donchian_low)}
+                closed {formatMoney(s.close, 2)}, below its exit level {formatMoney(s.donchian_low, 2)}
                 {s.as_of_date ? ` on ${shortDay(s.as_of_date)}` : ''}
               </span>
               {selling !== h.ticker && (
@@ -141,6 +145,8 @@ function SellLines({
                   amount={h.shares}
                   price={h.quote?.price ?? s.close}
                   priceHint={salePriceHint(h.quote?.price != null, s.as_of_date)}
+                  cashSet={cashSet}
+                  onSetCash={onSetCash}
                   busy={busyTicker === h.ticker}
                   onCancel={() => setSelling(null)}
                   onConfirm={(price, toCash, amount) => {
@@ -227,6 +233,7 @@ function StrengthBar({ strength, max }: { strength: number; max: number }) {
 }
 
 function BuyTable({
+  cashSet,
   onSetCash,
   priceHint,
   equity,
@@ -246,6 +253,7 @@ function BuyTable({
   equity: number | null
   priceHint: string
   onSetCash: () => void
+  cashSet: boolean
 }) {
   const [sort, setSortKey] = useState<SortKey>('strength')
   const [dir, setDir] = useState<SortDir>('desc')
@@ -415,6 +423,7 @@ function BuyTable({
                         suggested={c.suggested_shares}
                         price={c.close}
                         cash={cash}
+                        cashSet={cashSet}
                         priceHint={priceHint}
                         onSetCash={onSetCash}
                         busy={busy}
@@ -611,7 +620,15 @@ export function OrderTicket({
         ) : holdingsError ? (
           <PanelError message={holdingsError} onRetry={onRetry} />
         ) : (
-          <SellLines holdings={holdings} busyTicker={busyTicker} passed={passed} onSell={onSell} onSelectTicker={onSelectTicker} />
+          <SellLines
+            holdings={holdings}
+            busyTicker={busyTicker}
+            passed={passed}
+            cashSet={account?.cash_set ?? true}
+            onSetCash={onSetCash}
+            onSell={onSell}
+            onSelectTicker={onSelectTicker}
+          />
         )}
       </section>
 
@@ -641,13 +658,16 @@ export function OrderTicket({
         ) : candidates.length === 0 ? (
           // One line, in the same pattern as "No sells" above it, rather than
           // a large centred block announcing that nothing happened.
-          <p className="px-5 pb-4 text-[13px]">
-            <span className="font-medium">No buys.</span>{' '}
-            <span className="text-muted-foreground">
-              Nothing in the scan universe closed above its 55-day high. Quiet days are the majority;
-              breakouts cluster.
-            </span>
-          </p>
+          <div className="flex items-start gap-2.5 px-5 pb-4 text-[13px]">
+            <CheckCircle2 size={16} className="text-muted-foreground mt-0.5 shrink-0" aria-hidden="true" />
+            <p>
+              <span className="font-medium">No buys.</span>{' '}
+              <span className="text-muted-foreground">
+                Nothing in the scan universe closed above its 55-day high. Quiet days are the majority;
+                breakouts cluster.
+              </span>
+            </p>
+          </div>
         ) : (
           <>
           {account && (
@@ -669,6 +689,7 @@ export function OrderTicket({
             onAdd={onAdd}
             onSelectTicker={onSelectTicker}
             onSetCash={onSetCash}
+            cashSet={account?.cash_set ?? true}
           />
           </>
         )}

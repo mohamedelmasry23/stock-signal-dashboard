@@ -12,7 +12,9 @@ function num(summary: BacktestSummary | null | undefined, key: string): number |
 }
 
 function pct(value: number | null, digits = 1): string {
-  return value === null ? '—' : `${(value * 100).toFixed(digits)}%`
+  // A true minus, as formatPoints uses: a hyphen beside "−189 pts" read
+  // as two different signs.
+  return value === null ? '—' : `${(value * 100).toFixed(digits).replace('-', '\u2212')}%`
 }
 
 function fixed(value: number | null, digits = 2): string {

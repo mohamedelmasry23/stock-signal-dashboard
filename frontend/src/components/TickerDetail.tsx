@@ -1,7 +1,7 @@
 import { AlertCircle, AlertTriangle, ArrowLeft, Plus, Trash2, TrendingUp } from 'lucide-react'
 import { useState } from 'react'
 import { CHART_RANGES, type ChartRange, type TickerDetail as TickerDetailData } from '../lib/api'
-import { formatPrice } from '../lib/format'
+import { formatMoney } from '../lib/format'
 import { buyPriceHint, instrumentType, salePriceHint, shortDay } from '../lib/market'
 import { dayChangePct, isLive } from '../lib/holdings'
 import { RecordBuyForm, RecordSaleForm } from './TradeForms'
@@ -50,6 +50,7 @@ export function TickerDetail({
   onRangeChange,
   onBack,
   cash,
+  cashSet,
   queued,
   onAdd,
   onSell,
@@ -65,6 +66,8 @@ export function TickerDetail({
   onRangeChange: (range: ChartRange) => void
   onBack: () => void
   cash: number | null
+  /** False when nobody has entered a balance. */
+  cashSet: boolean
   /** This ticker's sale or deletion is waiting out its undo window. */
   queued: boolean
   onAdd: (ticker: string, amount: number | null, paidFromCash: number | null) => Promise<void>
@@ -147,6 +150,25 @@ export function TickerDetail({
   const price = detail.quote?.price ?? s.close
   const openNow = detail.quote?.market_state === 'REGULAR'
   const signalDay = s.as_of_date ? shortDay(s.as_of_date) : null
+  // The chart comes from Yahoo's per-ticker history, which can publish a
+  // session's bar hours after the scan had it. Say so rather than draw
+  // yesterday's last candle under today's date.
+  const lastBar = detail.bars.dates.at(-1) ?? null
+  const chartBehind =
+    detail.history_available && !detail.partial_last_bar && lastBar != null && s.as_of_date != null && lastBar < s.as_of_date
+  // A breakout from the last few sessions, for "bought it this morning from
+  // yesterday's list": the page used to say only "No breakout at the latest
+  // close" and hide the one that put it on the list.
+  const lastEntry = detail.bars.entry_index.at(-1)
+  const lastEntryDate = lastEntry != null ? detail.bars.dates[lastEntry] ?? null : null
+  const recentBreakout =
+    !s.entry_signal &&
+    lastEntryDate != null &&
+    s.as_of_date != null &&
+    lastEntryDate < s.as_of_date &&
+    (Date.parse(s.as_of_date) - Date.parse(lastEntryDate)) / 86_400_000 <= 7
+      ? lastEntryDate
+      : null
   // Live context, never a signal: say when the price has crossed back over
   // the level the close's signal was about.
   const live = openNow ? detail.quote?.price ?? null : null
@@ -189,14 +211,20 @@ export function TickerDetail({
               says plainly that the system isn't signalling this one. */}
           {!detail.held && !s.entry_signal && !s.exit_signal && signalDay && s.donchian_high != null && (
             <p className="text-[13px] text-muted-foreground mt-1">
-              No breakout at the {signalDay} close: it needs a close above {formatPrice(s.donchian_high)}.
+              No breakout at the {signalDay} close: it needs a close above {formatMoney(s.donchian_high, 2)}.
+              {recentBreakout && (
+                <>
+                  {' '}
+                  <span className="text-foreground">Last breakout: {shortDay(recentBreakout)} close.</span>
+                </>
+              )}
             </p>
           )}
         </div>
 
         <div className="flex flex-wrap items-center justify-end gap-3">
           <div className="text-right">
-            <p className="text-2xl font-semibold tracking-tight tnum">{formatPrice(price)}</p>
+            <p className="text-2xl font-semibold tracking-tight tnum">{formatMoney(price, 2)}</p>
             <p className="text-xs mt-0.5">
               <DayChange pct={dayChangePct(priced)} live={isLive(priced)} />
             </p>
@@ -213,7 +241,13 @@ export function TickerDetail({
           ) : detail.held ? (
             !selling && (
               <span className="flex items-center gap-1">
-                <Button variant="secondary" onClick={() => setSelling(true)} disabled={busy}>
+                {/* Only as prominent as a buy when the strategy says sell;
+                    otherwise a quiet control, as it is on Today. */}
+                <Button
+                  variant={s.exit_signal ? 'secondary' : 'ghost'}
+                  onClick={() => setSelling(true)}
+                  disabled={busy}
+                >
                   Record sale
                 </Button>
                 <Button
@@ -245,6 +279,7 @@ export function TickerDetail({
               amount={detail.shares}
               price={price}
               priceHint={salePriceHint(detail.quote?.price != null, s.as_of_date)}
+              cashSet={cashSet}
               busy={busy}
               onCancel={() => setSelling(false)}
               onConfirm={(p, toCash, amount) => {
@@ -262,7 +297,8 @@ export function TickerDetail({
               suggested={s.suggested_shares}
               price={s.close}
               cash={cash}
-              priceHint={buyPriceHint(s.as_of_date)}
+              cashSet={cashSet}
+              priceHint={buyPriceHint(s.as_of_date, new Date(), recentBreakout)}
               busy={busy}
               onCancel={() => setAdding(false)}
               onSave={(amount, paid) => {
@@ -287,7 +323,9 @@ export function TickerDetail({
           subtitle={
             detail.partial_last_bar
               ? "Today's bar is still trading: it's drawn dimmed and carries no signal marker"
-              : 'Daily bars from Yahoo, with the levels each close is compared against'
+              : chartBehind && lastBar && signalDay
+                ? `Chart through ${shortDay(lastBar)}: Yahoo hasn't published the ${signalDay} bar for it yet. The levels below are from the ${signalDay} close.`
+                : 'Daily bars from Yahoo, with the levels each close is compared against'
           }
         />
         <div className="px-5 py-4">

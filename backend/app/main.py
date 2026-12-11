@@ -271,7 +271,6 @@ def remove_holding(ticker: str, refund: bool = False, db: Session = Depends(get_
         settings = get_settings(db)
         settings.cash_balance = round((settings.cash_balance or 0.0) + h.paid_from_cash, 2)
         settings.updated_at = utcnow()
-        settings.cash_set_at = utcnow()
     db.delete(h)
     db.commit()
     return None
@@ -317,7 +316,8 @@ def sell_holding(ticker: str, payload: schemas.HoldingSell, db: Session = Depend
         proceeds = round(sold * payload.price, 2)
         settings.cash_balance = round((settings.cash_balance or 0.0) + proceeds, 2)
         settings.updated_at = utcnow()
-        settings.cash_set_at = utcnow()
+        # A credit moves cash; it doesn't establish what the balance is. Only
+        # setting cash by hand (or a buy, which needs real cash) marks it set.
 
     remaining = None
     if payload.amount is not None and h.shares - payload.amount > 1e-9:
@@ -717,8 +717,10 @@ def ticker_detail(
     """
     ticker = ticker.upper()
 
-    hist = history.get_history(ticker)
     sig = db.query(models.Signal).filter(models.Signal.ticker == ticker).first()
+    # Ask for history through the stored session, so a frame Yahoo hasn't
+    # caught up on is retried soon rather than served for the full TTL.
+    hist = history.get_history(ticker, expect_through=sig.as_of_date if sig else None)
     holding = db.query(models.Holding).filter(models.Holding.ticker == ticker).first()
     universe = db.query(models.Universe).filter(models.Universe.ticker == ticker).first()
 

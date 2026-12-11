@@ -38,7 +38,7 @@ SQLite error (see the environment notes in CLAUDE.md).
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from typing import Dict, Optional
 
 import pandas as pd
@@ -60,6 +60,12 @@ LOOKBACK_PERIOD = "10y"
 # long enough to make reopening a ticker instant without any number on
 # screen ever being fifteen minutes stale.
 CACHE_TTL_SECONDS = 900
+
+# Yahoo's per-ticker daily history can publish a session's bar hours after
+# the batch download the pipeline uses already has it. A frame that ends
+# before the stored signals' session is retried after this long instead of
+# being kept for the full TTL.
+BEHIND_RETRY_SECONDS = 60
 
 # A ten-year frame is ~2,500 rows across a dozen float columns, roughly
 # 120 KB after compute_signal_frame widens it. Unbounded, a session spent
@@ -166,7 +172,9 @@ def build_history(ticker: str) -> Optional[History]:
     return History(ticker=ticker, frame=computed, fetched_at=utcnow())
 
 
-def get_history(ticker: str, *, force: bool = False) -> Optional[History]:
+def get_history(
+    ticker: str, *, force: bool = False, expect_through: Optional[date] = None
+) -> Optional[History]:
     """TTL-cached wrapper. Returns None when the ticker yields nothing usable.
 
     Stamps are per ticker, unlike quotes.py's single global one. That module
@@ -180,7 +188,12 @@ def get_history(ticker: str, *, force: bool = False) -> Optional[History]:
     cached = _cache.get(ticker)
     if cached is not None and not force:
         age = (utcnow() - cached.fetched_at).total_seconds()
-        if age < CACHE_TTL_SECONDS:
+        behind = (
+            expect_through is not None
+            and not cached.frame.empty
+            and cached.frame.index[-1].date() < expect_through
+        )
+        if age < (BEHIND_RETRY_SECONDS if behind else CACHE_TTL_SECONDS):
             return cached
 
     built = build_history(ticker)

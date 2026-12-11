@@ -99,7 +99,8 @@ export function LiveBadge({ live, label }: { live: boolean; label?: string }) {
         aria-hidden="true"
         className={cn(
           'inline-block size-1.5 rounded-full',
-          live ? 'bg-positive' : 'bg-muted-foreground/60',
+          // Not green: green means a gain, and a live loss sat beside it.
+          live ? 'bg-foreground/70' : 'bg-muted-foreground/60',
         )}
       />
       {label ?? (live ? 'Live' : 'At last close')}
