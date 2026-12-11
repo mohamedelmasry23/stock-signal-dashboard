@@ -31,3 +31,8 @@ backend/pipeline.log
 
 # Local AI-assistant briefing; kept out of the public repo.
 CLAUDE.md
+
+# Local working docs, kept out of the public repo: the deploy notes for the
+# demo, and the product record design tools read.
+DEPLOY.md
+PRODUCT.md

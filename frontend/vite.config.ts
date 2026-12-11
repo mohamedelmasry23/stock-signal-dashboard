@@ -16,7 +16,7 @@ export default defineConfig({
     // Proxy /api to the FastAPI backend so the browser only ever talks to
     // one origin in dev. Note this is dev-only — a built bundle has no
     // proxy, so a deploy needs both services on one domain or a rewrite
-    // rule (see DEPLOY.md).
+    // rule.
     proxy: {
       '/api': {
         target: 'http://localhost:8000',

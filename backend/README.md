@@ -581,7 +581,7 @@ half-percent day as a 53% move.
 ## Configuration
 
 All settings are environment variables. The defaults are the right ones
-for localhost and the wrong ones for a deploy — see `DEPLOY.md`.
+for localhost and the wrong ones for a public deploy.
 
 | Variable | Default | Purpose |
 |---|---|---|
