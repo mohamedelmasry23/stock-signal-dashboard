@@ -130,19 +130,21 @@ workbook's year-end list with the 2026 rows of `sp500_events.csv`, and the
 result lands exactly on today's list (`sp500_anchor.txt`). Saved, this run
 is the dashboard's headline; today's-list run is drawn dashed beside it.
 
-Same bars as every run below (2016-01-04 to 2026-08-11), 10 bps round trip:
+Bars 2016-01-04 to 2026-12-11 (every saved run re-run on 2026-12-12 with
+the whole bar cache refetched), 10 bps round trip. The tables further down
+are earlier runs on bars ending 2026-08-11, kept as they were measured:
 
 | | **Workbook membership** | + 2×ATR stop | Events membership (previous) | Today's list | SPY |
 |---|---|---|---|---|---|
-| Total return | **164%** | 209% | 177% | 863% | 353% |
-| CAGR | **9.6%** | 11.2% | 10.1% | 23.8% | 15.3% |
-| Max drawdown | **−28.5%** | −39.1% | −28.5% | −32.2% | −33.7% |
-| Sharpe | **0.63** | 0.63 | 0.65 | 1.04 | 0.89 |
-| Trades | 449 | 560 | 435 | 437 | — |
+| Total return | **145%** | 181% | 157% | 768% | 316% |
+| CAGR | **8.6%** | 9.9% | 9.0% | 21.9% | 13.9% |
+| Max drawdown | **−28.5%** | −39.1% | −28.5% | −31.8% | −33.7% |
+| Sharpe | **0.57** | 0.57 | 0.59 | 1.01 | 0.82 |
+| Trades | 467 | 603 | 454 | 441 | — |
 
 The conclusion doesn't move: **the strategy does not beat buy-and-hold on
 the S&P 500**. The workbook and `sp500_events.csv` descend from the same
-Wikipedia change log and agree on ~99% of company-days, so the 13-point
+Wikipedia change log and agree on ~99% of company-days, so the 12-point
 difference is mostly path dependence — with 20 slots, a handful of changed
 members reshuffles which breakouts get capital. The differences that are
 real, all checked by hand:
@@ -179,7 +181,8 @@ earlier measurements and remain accurate for what they measured.
 
 *These are the earlier runs, kept because the gap between them is the
 survivorship-bias measurement. The current headline is the
-members-at-the-time run above: **164%** vs SPY's 353%.*
+members-at-the-time run above: **145%** vs SPY's 316% through
+2026-12-11 (164% vs 353% on these runs' August bars).*
 
 | | S&P 500 (today's list) | S&P 500 (2016 list) | Commodities + ETFs | SPY buy & hold |
 |---|---|---|---|---|

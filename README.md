@@ -59,18 +59,18 @@ while it was actually in the S&P 500:
 
 | | Strategy | SPY buy & hold |
 |---|---|---|
-| Total return | 164% | 353% |
+| Total return | 145% | 316% |
 | Max drawdown | −28.5% | −33.7% |
-| Sharpe | 0.63 | 0.89 |
+| Sharpe | 0.57 | 0.82 |
 
 **No, it doesn't beat buying and holding SPY.** The backtester exists to
 find that out, not to hide it.
 
 - **Survivorship bias is most of the naive result.** Running the same
-  strategy on today's S&P list gives 863%, because that list lets the
+  strategy on today's S&P list gives 768%, because that list lets the
   backtest buy future winners before they joined the index.
 - **The strategy loses more than it plans to.** It sizes each trade to lose
-  1% at most, but 24% of its losing trades lost more than that.
+  1% at most, but 25% of its losing trades lost more than that.
 
 ![Backtest](docs/screenshots/backtest.png)
 
