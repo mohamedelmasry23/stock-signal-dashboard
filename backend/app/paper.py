@@ -81,6 +81,10 @@ START_CASH = _BT.initial_equity
 
 DEFAULT_LEDGER = DATA_DIR / "paper_ledger.json"
 
+# Fetched and recorded beside each equity point for comparison; never
+# traded, because it isn't in the universe that `decide` scans.
+BENCHMARK = "SPY"
+
 # A date counts as a session only when at least this share of the fetched
 # tickers printed a bar on it. Keeps a futures-only holiday bar (GC=F
 # trades some days the stock market doesn't) from becoming a session.
@@ -109,7 +113,7 @@ def new_ledger(start_cash: float) -> dict:
         "positions": {},   # ticker -> {qty, entry_price, entry_date}
         "pending": None,   # {decided, equity, sells: [ticker], buys: [{ticker, rank, stop_distance}]}
         "trades": [],      # closed round trips
-        "equity": [],      # [[session, equity], ...]
+        "equity": [],      # [[session, equity, benchmark close], ...]
     }
 
 
@@ -252,8 +256,14 @@ def mark(ledger: dict, sfs: Dict[str, pd.DataFrame], day: date) -> float:
         price = last_close(sfs.get(ticker), day)
         if not math.isfinite(price):
             price = pos["entry_price"]
+        else:
+            pos["last_price"] = price
+            pos["last_date"] = day.isoformat()
         equity += pos["qty"] * price
-    ledger["equity"].append([day.isoformat(), round(equity, 2)])
+    bench = value(sfs.get(BENCHMARK), day, "Close")
+    ledger["equity"].append([
+        day.isoformat(), round(equity, 2), bench if math.isfinite(bench) else None,
+    ])
     return equity
 
 
@@ -342,12 +352,18 @@ def run(
     if not sp500:
         raise Refused("couldn't fetch the S&P 500 list; the next run will catch up")
     universe = list(dict.fromkeys(sp500 + get_extra_equity_tickers() + get_commodity_tickers()))
-    tickers = sorted(set(universe) | set(ledger["positions"]))
+    tickers = sorted(set(universe) | set(ledger["positions"]) | {BENCHMARK})
     print(f"[paper] {len(tickers)} tickers to fetch ({len(ledger['positions'])} held)")
 
     sfs = signal_frames(fetch_frames(tickers, fetch_fn, pause), now_et)
     if len(sfs) < SESSION_COVERAGE * len(tickers):
         raise Refused(f"only {len(sfs)} of {len(tickers)} tickers have prices")
+
+    # Rows written before the benchmark existed get it filled in.
+    for row in ledger["equity"]:
+        if len(row) < 3 or row[2] is None:
+            bench = value(sfs.get(BENCHMARK), date.fromisoformat(row[0]), "Close")
+            row[2:] = [bench if math.isfinite(bench) else None]
 
     last = date.fromisoformat(ledger["last_session"]) if ledger["last_session"] else None
     todo = sessions(sfs, last)
@@ -365,6 +381,15 @@ def run(
     for day in todo:
         for e in step(ledger, sfs, day, universe):
             events.append(f"{day}  {e}")
+
+    # Prices for the dashboard, even on a run that processed no session.
+    if ledger["last_session"]:
+        through = date.fromisoformat(ledger["last_session"])
+        for ticker, pos in ledger["positions"].items():
+            price = last_close(sfs.get(ticker), through)
+            if math.isfinite(price):
+                pos["last_price"] = price
+                pos["last_date"] = through.isoformat()
 
     for ticker in ledger["positions"]:
         if ticker not in sfs:
@@ -392,11 +417,183 @@ def report(ledger: dict, events: List[str]) -> str:
     return "\n".join(lines)
 
 
+# --- the dashboard ----------------------------------------------------------
+
+CHART_POINTS = 60
+
+
+def _money(x: float) -> str:
+    x = round(x, 2) + 0.0   # no "-$0.00" from float dust
+    return f"-${-x:,.2f}" if x < 0 else f"${x:,.2f}"
+
+
+def _signed(x: float) -> str:
+    x = round(x, 2) + 0.0
+    return f"+${x:,.2f}" if x >= 0 else f"-${-x:,.2f}"
+
+
+def _pct(x: float) -> str:
+    return f"{x:+.2%}"
+
+
+def _benchmark_series(rows: list, start_cash: float) -> Optional[List[float]]:
+    """The benchmark scaled to start at start_cash, gaps carried forward.
+    None when there's no benchmark price at all."""
+    closes = [r[2] if len(r) > 2 else None for r in rows]
+    first = next((c for c in closes if c), None)
+    if first is None:
+        return None
+    out, prev = [], first
+    for c in closes:
+        prev = c or prev
+        out.append(start_cash * prev / first)
+    return out
+
+
+def _chart(rows: list, start_cash: float) -> List[str]:
+    if len(rows) < 2:
+        return ["_The chart appears after the second session._", ""]
+    bench = _benchmark_series(rows, start_cash)
+    step = max(1, math.ceil(len(rows) / CHART_POINTS))
+    keep = list(range(0, len(rows), step))
+    if keep[-1] != len(rows) - 1:
+        keep.append(len(rows) - 1)
+    account = [rows[i][1] for i in keep]
+    spy = [bench[i] for i in keep] if bench else []
+    lo, hi = min(account + spy), max(account + spy)
+    pad = max((hi - lo) * 0.1, start_cash * 0.01)
+    labels = ", ".join(f'"{rows[i][0][5:]}"' for i in keep)
+    lines = [
+        "```mermaid",
+        '%%{init: {"themeVariables": {"xyChart": {"plotColorPalette": "#2563eb, #9ca3af"}}}}%%',
+        "xychart-beta",
+        f"    x-axis [{labels}]",
+        f'    y-axis "Value ($)" {math.floor(lo - pad)} --> {math.ceil(hi + pad)}',
+        f"    line [{', '.join(f'{v:.0f}' for v in account)}]",
+    ]
+    if spy:
+        lines.append(f"    line [{', '.join(f'{v:.0f}' for v in spy)}]")
+    lines += ["```", ""]
+    caption = "**Blue**: this account."
+    if spy:
+        caption += f" **Grey**: {BENCHMARK} bought with the same {_money(start_cash)} on day one."
+    return lines + [caption, ""]
+
+
+def render_dashboard(ledger: dict) -> str:
+    start = ledger["start_cash"]
+    rows = ledger["equity"]
+    equity = rows[-1][1] if rows else ledger["cash"]
+    positions = ledger["positions"]
+    trades = ledger["trades"]
+    bench = _benchmark_series(rows, start) if rows else None
+
+    out = ["# Paper trading: Donchian breakout", ""]
+    if ledger["last_session"]:
+        out.append(f"Prices through **{ledger['last_session']}**, updated {ledger['last_run'] or 'never'}.")
+    else:
+        out.append("No sessions yet; the first run starts the ledger.")
+    out.append("")
+
+    # Summary.
+    wins = [t for t in trades if t["pnl"] > 0]
+    out += [
+        "| | |", "|---|---|",
+        f"| Account value | **{_money(equity)}** |",
+        f"| Return since start | **{_pct(equity / start - 1)}** (started {_money(start)}"
+        + (f" on {rows[0][0]}" if rows else "") + ") |",
+    ]
+    if bench:
+        out.append(f"| {BENCHMARK} over the same days | {_pct(bench[-1] / start - 1)} |")
+    out += [
+        f"| Cash | {_money(ledger['cash'] + 0.0)} |",
+        f"| Open positions | {len(positions)} of {MAX_POSITIONS} |",
+        f"| Closed trades | {len(trades)}"
+        + (f", {len(wins)} won ({len(wins) / len(trades):.0%})" if trades else "") + " |",
+        f"| Realized P&L | {_signed(sum(t['pnl'] for t in trades))} |",
+        "",
+    ]
+
+    out += ["## Account value", ""] + _chart(rows, start)
+    if rows:
+        out += ["<details><summary>Last 10 sessions</summary>", "",
+                "| Session | Account | Day change |", "|---|--:|--:|"]
+        for j in range(len(rows) - 1, max(len(rows) - 10, 0) - 1, -1):
+            change = _signed(rows[j][1] - rows[j - 1][1]) if j > 0 else ""
+            out.append(f"| {rows[j][0]} | {_money(rows[j][1])} | {change} |")
+        out += ["", "</details>", ""]
+
+    # Tomorrow.
+    pending = ledger.get("pending") or {}
+    sells, buys = pending.get("sells", []), pending.get("buys", [])
+    out += ["## At the next open", ""]
+    if not sells and not buys:
+        out += ["Nothing queued.", ""]
+    else:
+        if sells:
+            out += [f"**Sell:** {', '.join(sells)}", ""]
+        if buys:
+            ranked = sorted(buys, key=lambda b: (-b["rank"], b["ticker"]))
+            free = MAX_POSITIONS - len(positions) + len(sells)
+            out += [f"**Buy candidates**, best first. They're bought in this order until "
+                    f"the {MAX_POSITIONS} slots ({max(free, 0)} free) or the cash run out.", "",
+                    "| # | Ticker | Strength |", "|--:|---|--:|"]
+            out += [f"| {i} | {b['ticker']} | {b['rank']:.2f} ATR above the 55-day high |"
+                    for i, b in enumerate(ranked[:10], 1)]
+            if len(ranked) > 10:
+                out.append(f"| | +{len(ranked) - 10} more | |")
+            out.append("")
+
+    # Holdings.
+    out += ["## Open positions", ""]
+    if not positions:
+        out += ["None.", ""]
+    else:
+        out += ["| Ticker | Shares | Bought | At | Last | Value | P&L | |",
+                "|---|--:|---|--:|--:|--:|--:|--:|"]
+        held = []
+        for t, pos in positions.items():
+            last = pos.get("last_price", pos["entry_price"])
+            held.append((pos["qty"] * last, t, pos, last))
+        for value_, t, pos, last in sorted(held, reverse=True):
+            cost = pos["qty"] * pos["entry_price"]
+            out.append(
+                f"| {t} | {pos['qty']:,.2f} | {pos['entry_date']} | {_money(pos['entry_price'])} "
+                f"| {_money(last)} | {_money(value_)} | {_signed(value_ - cost)} "
+                f"| {_pct(last / pos['entry_price'] - 1)} |")
+        out.append("")
+
+    # History.
+    out += ["## Closed trades", ""]
+    if not trades:
+        out += ["None yet.", ""]
+    else:
+        out += ["| Ticker | Bought | At | Sold | At | Days | P&L | |",
+                "|---|---|--:|---|--:|--:|--:|--:|"]
+        for t in sorted(trades, key=lambda t: (t["exit_date"], t["ticker"]), reverse=True):
+            days = (date.fromisoformat(t["exit_date"]) - date.fromisoformat(t["entry_date"])).days
+            cost = t["qty"] * t["entry_price"]
+            out.append(
+                f"| {t['ticker']} | {t['entry_date']} | {_money(t['entry_price'])} "
+                f"| {t['exit_date']} | {_money(t['exit_price'])} | {days} "
+                f"| {_signed(t['pnl'])} | {_pct(t['pnl'] / cost) if cost else ''} |")
+        out.append("")
+
+    out += ["---", "",
+            "Each night the strategy decides on the day's close; orders fill at the next "
+            "session's real opening price, with the backtest's costs. P&L includes those "
+            "costs; dividends aren't credited. Regenerated by every run from "
+            "`paper_ledger.json`, so don't edit this file by hand.", ""]
+    return "\n".join(out)
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     p = argparse.ArgumentParser(description="Paper-trade the Donchian strategy in a ledger file.")
     p.add_argument("--ledger", type=Path, default=DEFAULT_LEDGER)
     p.add_argument("--start-cash", type=float, default=START_CASH,
                    help="starting cash for a new ledger (ignored once it exists)")
+    p.add_argument("--dashboard", type=Path, default=None,
+                   help="also write a Markdown dashboard here")
     args = p.parse_args(argv)
 
     configure_yfinance_cache()
@@ -407,6 +604,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"[paper] NOT UPDATED: {e}")
         return 1
     save_ledger(args.ledger, ledger)
+    if args.dashboard:
+        args.dashboard.write_text(render_dashboard(ledger))
     print(report(ledger, events))
     return 0
 

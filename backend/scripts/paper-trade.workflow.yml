@@ -13,7 +13,9 @@
 #      before that first run if you want another figure.
 #
 # The ledger lives in that repo as paper_ledger.json, committed after each
-# run, so its git history is the account's history.
+# run, so its git history is the account's history. README.md is a
+# readable dashboard of it (value vs SPY, positions, trades), rewritten by
+# every run, so it's what you see when you open the repo.
 #
 # 01:30 UTC Tue–Sat = 20:30 ET in winter, 21:30 ET in summer: after each
 # session's close. 11:00 UTC Mon–Fri = 06:00/07:00 ET: a second chance,
@@ -61,7 +63,11 @@ jobs:
 
       - name: Update the ledger
         working-directory: dashboard/backend
-        run: python -m app.paper --ledger "$GITHUB_WORKSPACE/paper_ledger.json" --start-cash 100000
+        run: >-
+          python -m app.paper
+          --ledger "$GITHUB_WORKSPACE/paper_ledger.json"
+          --dashboard "$GITHUB_WORKSPACE/README.md"
+          --start-cash 100000
 
       # Also what keeps the schedule alive: GitHub switches off scheduled
       # workflows in a repo with no commits for 60 days, and every run
@@ -70,6 +76,6 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add paper_ledger.json
+          git add paper_ledger.json README.md
           git commit -m "Ledger through $(python -c 'import json;print(json.load(open("paper_ledger.json"))["last_session"])')" --quiet || true
           git push --quiet

@@ -76,7 +76,7 @@ def test_a_new_ledger_starts_at_the_latest_session_and_only_decides():
 
     assert ledger["last_session"] == D1.isoformat()
     assert ledger["positions"] == {}
-    assert ledger["equity"] == [[D1.isoformat(), 100_000.0]]
+    assert ledger["equity"] == [[D1.isoformat(), 100_000.0, None]]
     assert [b["ticker"] for b in ledger["pending"]["buys"]] == ["AAA"]
 
 
@@ -136,7 +136,7 @@ def test_missed_nights_are_caught_up_in_order():
 
     run(ledger, market(D3), D3)   # D2's run never happened
 
-    assert [d for d, _ in ledger["equity"]] == [D1.isoformat(), D2.isoformat(), D3.isoformat()]
+    assert [row[0] for row in ledger["equity"]] == [D1.isoformat(), D2.isoformat(), D3.isoformat()]
     assert ledger["positions"]["AAA"]["entry_date"] == D2.isoformat()
 
 
@@ -199,7 +199,7 @@ def test_the_session_in_progress_is_never_traded():
     frames = market(D3)
     p.run(ledger, now_et=datetime(2026, 12, 11, 11, 0, tzinfo=NEW_YORK),
           sp500_fn=lambda: sorted(frames), pause=lambda s: None,
-          fetch_fn=lambda chunk: {t: frames[t] for t in chunk})
+          fetch_fn=lambda chunk: {t: frames[t] for t in chunk if t in frames})
     assert ledger["last_session"] == D2.isoformat()
 
 
@@ -249,3 +249,76 @@ def test_the_ledger_survives_a_round_trip(tmp_path):
 def test_a_missing_ledger_file_starts_fresh(tmp_path):
     ledger = p.load_ledger(tmp_path / "none.json", 25_000.0)
     assert ledger["cash"] == 25_000.0 and ledger["last_session"] is None
+
+
+# --- the benchmark and the dashboard ----------------------------------------
+
+def test_the_benchmark_is_recorded_but_never_bought():
+    frames = market(D2, SPY={D1: (100.0, 130.0)})   # SPY breaks out on D1
+    ledger = p.new_ledger(100_000.0)
+    run(ledger, frames, D1, sp500=["AAA", "OLD", "FLAT", "FILL"])
+    assert "SPY" not in [b["ticker"] for b in ledger["pending"]["buys"]]
+    assert ledger["equity"][-1][2] == 130.0
+
+
+def test_rows_from_before_the_benchmark_get_it_filled_in():
+    ledger = p.new_ledger(100_000.0)
+    ledger["last_session"] = D1.isoformat()
+    ledger["equity"] = [[D1.isoformat(), 100_000.0]]
+    run(ledger, market(D2, SPY={}), D2, sp500=["AAA", "OLD", "FLAT", "FILL"])
+    assert ledger["equity"][0] == [D1.isoformat(), 100_000.0, 100.0]
+
+
+def test_marking_records_each_positions_last_price():
+    ledger = p.new_ledger(100_000.0)
+    run(ledger, market(D1), D1)
+    run(ledger, market(D3), D3)
+    pos = ledger["positions"]["AAA"]
+    assert pos["last_price"] == 132.0 and pos["last_date"] == D3.isoformat()
+
+
+def test_the_dashboard_of_a_new_ledger():
+    md = p.render_dashboard(p.new_ledger(100_000.0))
+    assert "$100,000.00" in md and "None yet." in md
+    assert "```mermaid" not in md
+
+
+def test_the_dashboard_of_a_working_ledger():
+    ledger = p.new_ledger(100_000.0)
+    run(ledger, market(D1), D1)                          # decides to buy AAA
+    ledger["equity"] = [[D1.isoformat(), 100_000.0]]     # an old two-element row
+    ledger["cash"] = 90_000.0
+    ledger["positions"] = {"OLD": {"qty": 100.0, "entry_price": 100.0, "entry_date": "2026-11-02"}}
+    run(ledger, market(D3, SPY={D3: (100.0, 102.0)}), D3)   # D2 buys AAA, D3 sells OLD
+
+    md = p.render_dashboard(ledger)
+    assert "```mermaid" in md and "xychart-beta" in md
+    assert "| OLD | 2026-11-02 | $100.00 | 2026-12-11 | $68.00 |" in md   # closed trade
+    assert "| AAA |" in md                                                # open position
+    assert "SPY over the same days | +2.00%" in md
+    assert "1 won" not in md and "0 won (0%)" in md
+
+
+def test_the_dashboard_lists_tomorrows_candidates_best_first():
+    ledger = p.new_ledger(100_000.0)
+    ledger["pending"] = {"decided": D1.isoformat(), "equity": 100_000.0, "sells": ["XYZ"],
+                         "buys": [{"ticker": "LOW", "rank": 0.4, "stop_distance": 1.0},
+                                  {"ticker": "TOP", "rank": 2.5, "stop_distance": 1.0}]}
+    md = p.render_dashboard(ledger)
+    assert md.index("| 1 | TOP |") < md.index("| 2 | LOW |")
+    assert "**Sell:** XYZ" in md
+
+
+def test_main_writes_the_dashboard(tmp_path, monkeypatch):
+    frames = market(D1)
+    fetch = lambda chunk: {t: frames[t] for t in chunk if t in frames}
+    real_run = p.run
+    monkeypatch.setattr(p, "configure_yfinance_cache", lambda: None)
+    monkeypatch.setattr(p, "run", lambda ledger: real_run(
+        ledger, now_et=evening(D1), sp500_fn=lambda: sorted(frames),
+        fetch_fn=fetch, pause=lambda s: None))
+
+    code = p.main(["--ledger", str(tmp_path / "l.json"), "--dashboard", str(tmp_path / "README.md")])
+
+    assert code == 0
+    assert "Prices through **2026-12-09**" in (tmp_path / "README.md").read_text()
