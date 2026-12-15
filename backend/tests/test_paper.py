@@ -322,3 +322,100 @@ def test_main_writes_the_dashboard(tmp_path, monkeypatch):
 
     assert code == 0
     assert "Prices through **2026-12-09**" in (tmp_path / "README.md").read_text()
+
+
+# --- the 2xATR stop ---------------------------------------------------------
+
+def stop_ledger(atr_stop=True):
+    """AAA decided on D1 and bought at D2's open of 131."""
+    ledger = p.new_ledger(100_000.0)
+    ledger["atr_stop"] = atr_stop
+    run(ledger, market(D1), D1)
+    sd = ledger["pending"]["buys"][0]["stop_distance"]
+    run(ledger, market(D2), D2)
+    return ledger, sd
+
+
+def market_d3(aaa_d3):
+    """market(D3) with AAA's D3 bar replaced."""
+    return market(D3, AAA={D1: (100.0, 130.0), D2: (131.0, 131.0), D3: aaa_d3})
+
+
+def test_the_stop_sits_one_stop_distance_below_the_fill():
+    ledger, sd = stop_ledger()
+    assert ledger["positions"]["AAA"]["stop_price"] == pytest.approx(131.0 - sd)
+
+
+def test_the_stop_fills_at_its_price_when_the_low_reaches_it():
+    ledger, sd = stop_ledger()
+    run(ledger, market_d3((132.0, 100.0)), D3)   # opens above the stop, falls through it
+
+    assert "AAA" not in ledger["positions"]
+    trade = ledger["trades"][-1]
+    assert trade["reason"] == "atr_stop" and trade["exit_price"] == pytest.approx(131.0 - sd)
+
+
+def test_a_gap_through_the_stop_fills_at_the_open():
+    ledger, sd = stop_ledger()
+    run(ledger, market_d3((110.0, 110.0)), D3)   # opens below the stop
+    assert ledger["trades"][-1]["exit_price"] == 110.0 < 131.0 - sd
+
+
+def test_no_stop_unless_it_is_switched_on():
+    ledger, _ = stop_ledger(atr_stop=False)
+    assert "stop_price" not in ledger["positions"]["AAA"]
+    run(ledger, market_d3((132.0, 100.0)), D3)
+    assert "AAA" in ledger["positions"]
+
+
+def test_the_stop_is_not_checked_on_the_entry_day():
+    ledger = p.new_ledger(100_000.0)
+    ledger["atr_stop"] = True
+    run(ledger, market(D1), D1)
+    # Bought at D2's open of 131, then falls to a low of 99 the same day.
+    run(ledger, market(D2, AAA={D1: (100.0, 130.0), D2: (131.0, 100.0)}), D2)
+    assert "AAA" in ledger["positions"]
+
+
+def test_stop_proceeds_fund_the_same_mornings_entries():
+    sfs = p.signal_frames(market(D2), evening(D2))
+    sfs["FILL"].loc[D2, "Low"] = 50.0
+    ledger = p.new_ledger(100_000.0)
+    ledger["cash"] = 0.0
+    ledger["positions"] = {"FILL": {"qty": 200.0, "entry_price": 100.0, "entry_date": "x",
+                                    "stop_price": 90.0}}
+    ledger["pending"] = pending([{"ticker": "FLAT", "rank": 1.0, "stop_distance": 4.0}])
+
+    p.fill(ledger, sfs, D2)
+
+    assert "FILL" not in ledger["positions"] and "FLAT" in ledger["positions"]
+    assert ledger["trades"][-1]["exit_price"] == 90.0
+
+
+def test_the_dashboard_shows_stops_and_why_each_trade_closed():
+    ledger, sd = stop_ledger()
+    md = p.render_dashboard(ledger)
+    assert f"| {p._money(131.0 - sd)} |" in md
+    assert "falls 2×ATR below the entry" in md
+
+    run(ledger, market_d3((132.0, 100.0)), D3)
+    md = p.render_dashboard(ledger)
+    assert "| stop |" in md and "1 stopped out" in md
+
+
+def test_the_flag_is_kept_in_the_ledger(tmp_path, monkeypatch):
+    frames = market(D1)
+    real_run = p.run
+    monkeypatch.setattr(p, "configure_yfinance_cache", lambda: None)
+    monkeypatch.setattr(p, "run", lambda ledger: real_run(
+        ledger, now_et=evening(D1), sp500_fn=lambda: sorted(frames),
+        fetch_fn=lambda chunk: {t: frames[t] for t in chunk if t in frames},
+        pause=lambda s: None))
+    path = tmp_path / "l.json"
+
+    p.main(["--ledger", str(path), "--atr-stop"])
+    p.main(["--ledger", str(path)])
+    assert p.load_ledger(path)["atr_stop"] is True
+
+    p.main(["--ledger", str(path), "--no-atr-stop"])
+    assert p.load_ledger(path)["atr_stop"] is False

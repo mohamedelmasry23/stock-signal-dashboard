@@ -4,16 +4,18 @@ Paper-trades the Donchian strategy forward, in a ledger file. No broker.
     python3 -m app.paper                        # update data/paper_ledger.json
     python3 -m app.paper --ledger path/to.json  # somewhere else
     python3 -m app.paper --start-cash 50000     # only used when creating the ledger
+    python3 -m app.paper --atr-stop             # turn on the 2xATR stop (kept in the ledger)
 
 Each run catches the ledger up to the last completed session. For every
 session since the previous run, it repeats the backtest engine's bar step,
 one bar at a time:
 
   1. Fill: last session's decisions fill at this session's real open.
-     Exits first, so their proceeds fund the entries. Then entries in rank
-     order, sized exactly as the engine sizes them: suggested_shares() on
-     the decision bar's equity, capped at max_position_fraction and at
-     cash, priced at open x (1 + costs).
+     Exits first, so their proceeds fund the entries. With --atr-stop, the
+     backtest's 2xATR stops are checked next, against the day's low. Then
+     entries in rank order, sized exactly as the engine sizes them:
+     suggested_shares() on the decision bar's equity, capped at
+     max_position_fraction and at cash, priced at open x (1 + costs).
   2. Mark: value the account at this session's close.
   3. Decide: exits for held tickers, and every ranked entry signal, kept
      for the next session's open.
@@ -106,6 +108,7 @@ class Refused(RuntimeError):
 def new_ledger(start_cash: float) -> dict:
     return {
         "version": 1,
+        "atr_stop": False,  # the backtest's 2xATR stop on new entries; see --atr-stop
         "start_cash": start_cash,
         "cash": start_cash,
         "last_session": None,
@@ -181,37 +184,57 @@ def sessions(sfs: Dict[str, pd.DataFrame], after: Optional[date]) -> List[date]:
 
 # --- one session ------------------------------------------------------------
 
+def close_position(ledger: dict, ticker: str, price: float, day: date, reason: str) -> str:
+    """Sells the whole position at `price`, net of costs, and books the trade."""
+    pos = ledger["positions"].pop(ticker)
+    proceeds = pos["qty"] * price
+    exit_cost = proceeds * COST_RATE
+    ledger["cash"] += proceeds - exit_cost
+    entry_cost = pos["qty"] * pos["entry_price"] * COST_RATE
+    pnl = proceeds - exit_cost - pos["qty"] * pos["entry_price"] - entry_cost
+    ledger["trades"].append({
+        "ticker": ticker, "qty": pos["qty"],
+        "entry_date": pos["entry_date"], "entry_price": pos["entry_price"],
+        "exit_date": day.isoformat(), "exit_price": price,
+        "pnl": round(pnl, 2), "reason": reason,
+    })
+    verb = "STOPPED" if reason == "atr_stop" else "SOLD"
+    return f"{verb:<7} {ticker:<6} {pos['qty']:.4f} @ {price:,.2f}  (P&L {pnl:+,.2f})"
+
+
 def fill(ledger: dict, sfs: Dict[str, pd.DataFrame], day: date) -> List[str]:
-    """Fills the pending decisions at `day`'s open. Returns what happened."""
+    """Trades `day`: the engine's steps 2-4, in its order. Returns what happened."""
     events: List[str] = []
-    pending = ledger.get("pending")
-    if not pending:
-        return events
+    pending = ledger.get("pending") or {"equity": None, "sells": [], "buys": []}
     positions = ledger["positions"]
 
-    # Exits. No print today: carry the sell to the next session.
+    # Donchian exits at the open. No print today: carry the sell to the
+    # next session.
     carried = []
     for ticker in pending["sells"]:
-        pos = positions.get(ticker)
-        if pos is None:
+        if ticker not in positions:
             continue
         price = value(sfs.get(ticker), day, "Open")
         if not math.isfinite(price):
             carried.append(ticker)
             continue
-        proceeds = pos["qty"] * price
-        exit_cost = proceeds * COST_RATE
-        ledger["cash"] += proceeds - exit_cost
-        entry_cost = pos["qty"] * pos["entry_price"] * COST_RATE
-        pnl = proceeds - exit_cost - pos["qty"] * pos["entry_price"] - entry_cost
-        ledger["trades"].append({
-            "ticker": ticker, "qty": pos["qty"],
-            "entry_date": pos["entry_date"], "entry_price": pos["entry_price"],
-            "exit_date": day.isoformat(), "exit_price": price,
-            "pnl": round(pnl, 2),
-        })
-        del positions[ticker]
-        events.append(f"SOLD   {ticker:<6} {pos['qty']:.4f} @ {price:,.2f}  (P&L {pnl:+,.2f})")
+        events.append(close_position(ledger, ticker, price, day, "donchian_exit"))
+
+    # ATR stops, as the engine models them: a resting stop that triggers
+    # when the day's low reaches it, filling at the stop price, or at the
+    # open when the stock gapped straight through it. Positions opened
+    # today aren't checked until tomorrow, because these run before the
+    # entries below. Stop proceeds fund today's entries, as in the engine.
+    for ticker in sorted(positions):
+        stop = positions[ticker].get("stop_price")
+        if stop is None:
+            continue
+        sf = sfs.get(ticker)
+        low, open_ = value(sf, day, "Low"), value(sf, day, "Open")
+        if not math.isfinite(low) or low > stop:
+            continue
+        price = open_ if math.isfinite(open_) and open_ < stop else stop
+        events.append(close_position(ledger, ticker, price, day, "atr_stop"))
 
     # Entries, best rank first. Signalled but no print today: cancelled,
     # as in the engine (carrying would pick the entry bar with hindsight).
@@ -242,7 +265,13 @@ def fill(ledger: dict, sfs: Dict[str, pd.DataFrame], day: date) -> List[str]:
         positions[ticker] = {
             "qty": shares, "entry_price": raw, "entry_date": day.isoformat(),
         }
-        events.append(f"BOUGHT {ticker:<6} {shares:.4f} @ {raw:,.2f}")
+        stop_note = ""
+        if ledger.get("atr_stop"):
+            # stop_distance is already k_atr x ATR, so the stop sits one
+            # stop distance below the fill, as in the engine.
+            positions[ticker]["stop_price"] = raw - b["stop_distance"]
+            stop_note = f", stop {raw - b['stop_distance']:,.2f}"
+        events.append(f"BOUGHT  {ticker:<6} {shares:.4f} @ {raw:,.2f}{stop_note}")
     if skipped:
         events.append(f"{skipped} entry signal(s) skipped: no free slot or cash")
 
@@ -275,9 +304,9 @@ def decide(ledger: dict, sfs: Dict[str, pd.DataFrame], day: date,
         if value(sfs.get(t), day, "ExitSignal") == 1.0
     ]))
     buys = []
+    # Held tickers are included, as in the engine: one stopped out at the
+    # next open can be bought again that same open. fill() skips the rest.
     for t in universe:
-        if t in ledger["positions"]:
-            continue
         sf = sfs.get(t)
         if value(sf, day, "EntrySignal") != 1.0:
             continue
@@ -409,7 +438,8 @@ def report(ledger: dict, events: List[str]) -> str:
                  f"cash ${round(ledger['cash'], 2) + 0.0:,.2f}, {len(ledger['positions'])} position(s)")
     pending = ledger.get("pending") or {}
     if pending.get("sells") or pending.get("buys"):
-        buys = sorted(pending["buys"], key=lambda b: -b["rank"])
+        buys = sorted((b for b in pending["buys"] if b["ticker"] not in ledger["positions"]),
+                      key=lambda b: -b["rank"])
         names = ", ".join(b["ticker"] for b in buys[:10])
         more = f" (+{len(buys) - 10} more)" if len(buys) > 10 else ""
         lines.append(f"  At the next open: sell {', '.join(pending['sells']) or 'nothing'}; "
@@ -420,6 +450,7 @@ def report(ledger: dict, events: List[str]) -> str:
 # --- the dashboard ----------------------------------------------------------
 
 CHART_POINTS = 60
+EXIT_LABELS = {"donchian_exit": "20-day low", "atr_stop": "stop"}
 
 
 def _money(x: float) -> str:
@@ -488,15 +519,18 @@ def render_dashboard(ledger: dict) -> str:
     trades = ledger["trades"]
     bench = _benchmark_series(rows, start) if rows else None
 
+    stops_on = bool(ledger.get("atr_stop"))
     out = ["# Paper trading: Donchian breakout", ""]
     if ledger["last_session"]:
         out.append(f"Prices through **{ledger['last_session']}**, updated {ledger['last_run'] or 'never'}.")
     else:
         out.append("No sessions yet; the first run starts the ledger.")
-    out.append("")
+    out += ["", "Buys a close above the 55-day high; sells a close below the 20-day low"
+            + (", or sooner if the price falls 2×ATR below the entry (the stop)." if stops_on else "."), ""]
 
     # Summary.
     wins = [t for t in trades if t["pnl"] > 0]
+    stopped = [t for t in trades if t.get("reason") == "atr_stop"]
     out += [
         "| | |", "|---|---|",
         f"| Account value | **{_money(equity)}** |",
@@ -509,7 +543,8 @@ def render_dashboard(ledger: dict) -> str:
         f"| Cash | {_money(ledger['cash'] + 0.0)} |",
         f"| Open positions | {len(positions)} of {MAX_POSITIONS} |",
         f"| Closed trades | {len(trades)}"
-        + (f", {len(wins)} won ({len(wins) / len(trades):.0%})" if trades else "") + " |",
+        + (f", {len(wins)} won ({len(wins) / len(trades):.0%})" if trades else "")
+        + (f", {len(stopped)} stopped out" if stops_on and trades else "") + " |",
         f"| Realized P&L | {_signed(sum(t['pnl'] for t in trades))} |",
         "",
     ]
@@ -525,7 +560,8 @@ def render_dashboard(ledger: dict) -> str:
 
     # Tomorrow.
     pending = ledger.get("pending") or {}
-    sells, buys = pending.get("sells", []), pending.get("buys", [])
+    sells = pending.get("sells", [])
+    buys = [b for b in pending.get("buys", []) if b["ticker"] not in positions]
     out += ["## At the next open", ""]
     if not sells and not buys:
         out += ["Nothing queued.", ""]
@@ -549,8 +585,8 @@ def render_dashboard(ledger: dict) -> str:
     if not positions:
         out += ["None.", ""]
     else:
-        out += ["| Ticker | Shares | Bought | At | Last | Value | P&L | |",
-                "|---|--:|---|--:|--:|--:|--:|--:|"]
+        out += ["| Ticker | Shares | Bought | At | Last | Stop | Value | P&L | |",
+                "|---|--:|---|--:|--:|--:|--:|--:|--:|"]
         held = []
         for t, pos in positions.items():
             last = pos.get("last_price", pos["entry_price"])
@@ -559,7 +595,8 @@ def render_dashboard(ledger: dict) -> str:
             cost = pos["qty"] * pos["entry_price"]
             out.append(
                 f"| {t} | {pos['qty']:,.2f} | {pos['entry_date']} | {_money(pos['entry_price'])} "
-                f"| {_money(last)} | {_money(value_)} | {_signed(value_ - cost)} "
+                f"| {_money(last)} | {_money(pos['stop_price']) if 'stop_price' in pos else '–'} "
+                f"| {_money(value_)} | {_signed(value_ - cost)} "
                 f"| {_pct(last / pos['entry_price'] - 1)} |")
         out.append("")
 
@@ -568,14 +605,15 @@ def render_dashboard(ledger: dict) -> str:
     if not trades:
         out += ["None yet.", ""]
     else:
-        out += ["| Ticker | Bought | At | Sold | At | Days | P&L | |",
-                "|---|---|--:|---|--:|--:|--:|--:|"]
+        out += ["| Ticker | Bought | At | Sold | At | Why | Days | P&L | |",
+                "|---|---|--:|---|--:|---|--:|--:|--:|"]
         for t in sorted(trades, key=lambda t: (t["exit_date"], t["ticker"]), reverse=True):
             days = (date.fromisoformat(t["exit_date"]) - date.fromisoformat(t["entry_date"])).days
             cost = t["qty"] * t["entry_price"]
             out.append(
                 f"| {t['ticker']} | {t['entry_date']} | {_money(t['entry_price'])} "
-                f"| {t['exit_date']} | {_money(t['exit_price'])} | {days} "
+                f"| {t['exit_date']} | {_money(t['exit_price'])} "
+                f"| {EXIT_LABELS.get(t.get('reason', ''), '')} | {days} "
                 f"| {_signed(t['pnl'])} | {_pct(t['pnl'] / cost) if cost else ''} |")
         out.append("")
 
@@ -592,12 +630,17 @@ def main(argv: Optional[List[str]] = None) -> int:
     p.add_argument("--ledger", type=Path, default=DEFAULT_LEDGER)
     p.add_argument("--start-cash", type=float, default=START_CASH,
                    help="starting cash for a new ledger (ignored once it exists)")
+    p.add_argument("--atr-stop", action=argparse.BooleanOptionalAction, default=None,
+                   help="use the backtest's 2xATR stop on new entries; saved in the "
+                        "ledger, so later runs keep it without the flag")
     p.add_argument("--dashboard", type=Path, default=None,
                    help="also write a Markdown dashboard here")
     args = p.parse_args(argv)
 
     configure_yfinance_cache()
     ledger = load_ledger(args.ledger, args.start_cash)
+    if args.atr_stop is not None:
+        ledger["atr_stop"] = args.atr_stop
     try:
         events = run(ledger)
     except Refused as e:

@@ -10,7 +10,9 @@
 #   2. Copy this file into it as .github/workflows/paper-trade.yml.
 #   3. Run it once by hand (Actions → Paper trade → Run workflow) to start
 #      the ledger. The starting cash is 100,000; change --start-cash below
-#      before that first run if you want another figure.
+#      before that first run if you want another figure. --atr-stop adds
+#      the backtest's 2xATR stop to every new entry; it's saved in the
+#      ledger, and --no-atr-stop switches it off for later entries.
 #
 # The ledger lives in that repo as paper_ledger.json, committed after each
 # run, so its git history is the account's history. README.md is a
@@ -68,6 +70,7 @@ jobs:
           --ledger "$GITHUB_WORKSPACE/paper_ledger.json"
           --dashboard "$GITHUB_WORKSPACE/README.md"
           --start-cash 100000
+          --atr-stop
 
       # Also what keeps the schedule alive: GitHub switches off scheduled
       # workflows in a repo with no commits for 60 days, and every run
