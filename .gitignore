@@ -27,6 +27,7 @@ dist/
 # Real financial data — never commit. The databases hold your actual
 # holdings and account settings.
 backend/data/*.db
+backend/data/paper_ledger.json
 backend/pipeline.log
 
 # Local AI-assistant briefing; kept out of the public repo.
