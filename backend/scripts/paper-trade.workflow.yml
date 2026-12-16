@@ -19,18 +19,22 @@
 # readable dashboard of it (value vs SPY, positions, trades), rewritten by
 # every run, so it's what you see when you open the repo.
 #
-# 01:30 UTC Tue–Sat = 20:30 ET in winter, 21:30 ET in summer: after each
-# session's close. 11:00 UTC Mon–Fri = 06:00/07:00 ET: a second chance,
+# 01:43 UTC Tue–Sat = 20:43 ET in winter, 21:43 ET in summer: after each
+# session's close. 10:47 UTC Mon–Fri = 05:47/06:47 ET: a second chance,
 # because Yahoo sometimes blanks the day's close in the evening (seen
 # 2026-12-14 at 20:41 ET). A run on data it has already processed changes
 # nothing, and any missed session is caught up, in order, by the next run.
+#
+# Odd minutes on purpose. GitHub delays scheduled runs when Actions is busy,
+# worst at the top of the hour, and can drop them outright: the 11:00 UTC
+# run on 2026-12-15 never started.
 
 name: Paper trade
 
 on:
   schedule:
-    - cron: "30 1 * * 2-6"
-    - cron: "0 11 * * 1-5"
+    - cron: "43 1 * * 2-6"
+    - cron: "47 10 * * 1-5"
   workflow_dispatch:
 
 permissions:
