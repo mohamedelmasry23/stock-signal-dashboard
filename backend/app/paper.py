@@ -20,6 +20,8 @@ one bar at a time:
   3. Decide: exits for held tickers, and every ranked entry signal, kept
      for the next session's open.
 
+A session is only recorded from 18:00 ET, once its closes have settled.
+
 Signals come from compute_signal_frame() after drop_in_progress_bar(), the
 same as every other consumer. Sizing caps and costs are read from
 BacktestConfig's defaults.
@@ -49,6 +51,7 @@ import sys
 import tempfile
 import time
 from datetime import date, datetime
+from datetime import time as time_of_day
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
@@ -59,6 +62,7 @@ from .backtest.config import BacktestConfig
 from .config import DATA_DIR, DEMO_MODE
 from .pipeline import (
     CHUNK_SIZE,
+    NEW_YORK,
     PAUSE_BETWEEN_CHUNKS_SEC,
     RETRY_PAUSE_SEC,
     configure_yfinance_cache,
@@ -97,6 +101,12 @@ SESSION_COVERAGE = 0.5
 # never get that session's decision — so a patchy Yahoo night defers the
 # session to the next run instead.
 NEWEST_SESSION_COVERAGE = 0.9
+
+# Today's session isn't touched before this. The pipeline's own cutoff is
+# 16:05, which is fine there: it rewrites its rows on every run. A ledger
+# session is recorded once, and Yahoo still adjusts closes for a while
+# after the bell (a 16:10 run on 2026-12-28 locked in three that moved).
+SETTLED_ET = time_of_day(18, 0)
 
 
 class Refused(RuntimeError):
@@ -139,12 +149,23 @@ def save_ledger(path: Path, ledger: dict) -> None:
 
 # --- prices and signals -----------------------------------------------------
 
+def drop_unsettled_bar(df: Optional[pd.DataFrame], now_et: datetime) -> Optional[pd.DataFrame]:
+    """drop_in_progress_bar(), plus today's finished bar until SETTLED_ET."""
+    df = drop_in_progress_bar(df, now_et)
+    if df is None or df.empty:
+        return df
+    now = now_et.astimezone(NEW_YORK)
+    if df.index[-1].date() == now.date() and now.time() < SETTLED_ET:
+        return df.iloc[:-1]
+    return df
+
+
 def signal_frames(frames: Dict[str, pd.DataFrame], now_et: datetime) -> Dict[str, pd.DataFrame]:
     """Each ticker's signal frame over completed sessions, indexed by date."""
     out = {}
     for ticker, df in frames.items():
         try:
-            df = drop_in_progress_bar(df, now_et)
+            df = drop_unsettled_bar(df, now_et)
             if df is None or df.empty:
                 continue
             sf = compute_signal_frame(df)

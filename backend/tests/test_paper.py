@@ -203,6 +203,20 @@ def test_the_session_in_progress_is_never_traded():
     assert ledger["last_session"] == D2.isoformat()
 
 
+@pytest.mark.parametrize("hour, minute, expected", [
+    (16, 10, D2),   # closed, but Yahoo is still adjusting
+    (17, 59, D2),
+    (18, 0, D3),
+])
+def test_a_session_is_not_recorded_until_its_closes_settle(hour, minute, expected):
+    ledger = p.new_ledger(100_000.0)
+    frames = market(D3)
+    p.run(ledger, now_et=datetime(2026, 12, 11, hour, minute, tzinfo=NEW_YORK),
+          sp500_fn=lambda: sorted(frames), pause=lambda s: None,
+          fetch_fn=lambda chunk: {t: frames[t] for t in chunk if t in frames})
+    assert ledger["last_session"] == expected.isoformat()
+
+
 def test_a_patchy_newest_session_waits_for_the_next_run():
     ledger = p.new_ledger(100_000.0)
     run(ledger, market(D1), D1)
