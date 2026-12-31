@@ -10,6 +10,8 @@ works.
 ![TypeScript](https://img.shields.io/badge/TypeScript-6-3178c6)
 ![Tests](https://img.shields.io/badge/tests-375%20passing-brightgreen)
 
+https://github.com/user-attachments/assets/b4027a25-f73b-4373-b18b-645face11125
+
 ![Dashboard, with example holdings](docs/screenshots/dashboard.png)
 
 ## Run it
