@@ -589,6 +589,28 @@ fast-recovering declines. A long grinding bear market (2000-02, 2008) might
 treat S1 better, since it was the only rule to make money in both down years.
 The price cache starts in 2016, so this data cannot test that.
 
+## 9. Four smaller checks on the backtest
+
+Earlier measurements on bars ending 2026-08-11, when SPY buy & hold stood at
++353%. The announcement test used an older membership file, so its long-only
+baseline is **+177%**, not +164%.
+
+- **Trading S&P announcements: worse.** Buying additions and selling removals
+  at the open after S&P announced them cut the return from 177% to **141%**.
+  The system is about 97% invested, so 139 of 208 additions found no cash. The
+  30 it bought lost 0.51% on average.
+- **The 2016 S&P list: 202%, against 863% on today's list.** Same strategy and
+  same decade, but the worst drawdown went from −32% to −52%. Today's list
+  flatters the result because it only holds companies that made it.
+- **Trading costs: they take most of the return.** On commodities and ETFs,
+  the total return was 167% at no cost, 148% at 5 bps per side, 86% at 25 bps
+  and 29% at 50 bps.
+- **Buying during the session: no real edge.** Of 52,087 breakouts, 77%
+  crossed the level during the day, and buying those early beat the next open
+  by only 0.04% on average, less than costs. The other 23% gapped over it at
+  the open, where buying early gained 0.96%, but seeing a gap takes no
+  intraday scan. That is why the intraday panel is for information only.
+
 ## What the experiments add up to
 
 - **Seven short rules have now been tested against this system and all

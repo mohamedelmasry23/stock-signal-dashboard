@@ -8,7 +8,7 @@ works.
 ![FastAPI](https://img.shields.io/badge/FastAPI-backend-009688)
 ![React](https://img.shields.io/badge/React-19-61dafb)
 ![TypeScript](https://img.shields.io/badge/TypeScript-6-3178c6)
-![Tests](https://img.shields.io/badge/tests-342%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-375%20passing-brightgreen)
 
 ![Dashboard, with example holdings](docs/screenshots/dashboard.png)
 
@@ -84,12 +84,13 @@ None of them beat it.
 cd backend && pip3 install -r requirements-dev.txt && python3 -m pytest tests/ -q
 ```
 
-The suite has 342 tests and needs no network.
+The suite has 375 tests and needs no network.
 
 ## More
 
-- [backend/README.md](backend/README.md) covers the methodology, the API,
-  scheduling, and the reasoning behind the trickier parts.
+- [backend/README.md](backend/README.md) covers the strategy, backtesting,
+  scheduling and the API.
+- [frontend/README.md](frontend/README.md) covers the dashboard's code.
 - **Data:** prices come from Yahoo Finance. Historical S&P 500 membership was
   compiled from [fja05680/sp500](https://github.com/fja05680/sp500) and
   Wikipedia's change log.
